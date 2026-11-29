@@ -5,10 +5,16 @@ import 'package:stratalog/src/layers.dart';
 /// Contrast-verified ANSI palette.
 ///
 /// Chirp bakes colors to fixed 256-color codes (no terminal-palette remap),
-/// so adaptivity comes from the picks themselves: every color here passes
-/// WCAG contrast >= 3.0 against all four target backgrounds —
-/// solarized light `#fdf6e3`, solarized dark `#002b36`, soft gray light
-/// `#f2f0eb`, and soft gray dark `#1e1e1e`.
+/// so adaptivity comes from the picks themselves: every gutter and level
+/// color here passes WCAG contrast >= 3.0 against all four target
+/// backgrounds — solarized light `#fdf6e3`, solarized dark `#002b36`, soft
+/// gray light `#f2f0eb`, and soft gray dark `#1e1e1e`.
+///
+/// Layer badges carry their own background, so they ignore the terminal's:
+/// a soft pastel ([badgeFor]) under [badgeText], >= 7.0 (WCAG AAA) on every
+/// badge. Layer hues follow Catppuccin (github.com/catppuccin/palette) —
+/// built-in badges are the nearest ANSI-256 pastels to its Mocha accents, and
+/// the strata TUI renders those accents exactly.
 ///
 /// The guarantee is enforced by `test/palette_contrast_test.dart`; sweep
 /// candidates with `dart run tool/contrast_report.dart` before changing any
@@ -31,34 +37,34 @@ abstract final class LogPalette {
   /// Body text of rendered errors — softer than the [error] heading.
   static const ConsoleColor errorBody = Ansi256.indianRed_167;
 
-  /// `LogLayer.app` badge/gutter color.
-  static const ConsoleColor app = Ansi256.deepSkyBlue3_31;
+  /// `LogLayer.app` gutter color; its badge is the [badges] pastel.
+  static const ConsoleColor app = Ansi256.dodgerBlue1_33;
 
-  /// `LogLayer.state` badge/gutter color.
-  static const ConsoleColor state = Ansi256.dodgerBlue1_33;
+  /// `LogLayer.state` gutter color; its badge is the [badges] pastel.
+  static const ConsoleColor state = Ansi256.steelBlue3_68;
 
-  /// `LogLayer.route` badge/gutter color.
+  /// `LogLayer.route` gutter color; its badge is the [badges] pastel.
   static const ConsoleColor route = Ansi256.turquoise4_30;
 
-  /// `LogLayer.ui` badge/gutter color.
-  static const ConsoleColor ui = Ansi256.magenta2_165;
+  /// `LogLayer.ui` gutter color; its badge is the [badges] pastel.
+  static const ConsoleColor ui = Ansi256.slateBlue1_99;
 
-  /// `LogLayer.network` badge/gutter color.
-  static const ConsoleColor network = Ansi256.slateBlue1_99;
+  /// `LogLayer.network` gutter color; its badge is the [badges] pastel.
+  static const ConsoleColor network = Ansi256.deepSkyBlue3_31;
 
-  /// `LogLayer.storage` badge/gutter color.
+  /// `LogLayer.storage` gutter color; its badge is the [badges] pastel.
   static const ConsoleColor storage = Ansi256.yellow4_100;
 
-  /// `LogLayer.auth` badge/gutter color.
-  static const ConsoleColor auth = Ansi256.hotPink2_169;
+  /// `LogLayer.auth` gutter color; its badge is the [badges] pastel.
+  static const ConsoleColor auth = Ansi256.chartreuse4_64;
 
-  /// `LogLayer.analytics` badge/gutter color.
-  static const ConsoleColor analytics = Ansi256.magenta3_164;
+  /// `LogLayer.analytics` gutter color; its badge is the [badges] pastel.
+  static const ConsoleColor analytics = Ansi256.deepSkyBlue3_32;
 
-  /// `LogLayer.platform` badge/gutter color.
+  /// `LogLayer.platform` gutter color; its badge is the [badges] pastel.
   static const ConsoleColor platform = Ansi256.grey54_245;
 
-  /// Badge/gutter color per pre-defined layer name.
+  /// Gutter color per pre-defined layer name.
   static const domains = <String, ConsoleColor>{
     'App': app,
     'State': state,
@@ -128,7 +134,7 @@ abstract final class LogPalette {
     return hashPool[_fnv1a(name) % hashPool.length];
   }
 
-  /// Badge/gutter color for the layer [name]: `null` → [app], then
+  /// Gutter color for the layer [name]: `null` → [app], then
   /// [overrides], then the color declared on the `LogLayer`, then [colorFor].
   ///
   /// The one resolution every sink shares — `StructuredLogFormatter` passes
@@ -141,11 +147,39 @@ abstract final class LogPalette {
     return overrides[name] ?? LogLayer.declaredColorOf(name) ?? colorFor(name);
   }
 
-  /// Badge text on [bg]: pure black/white (silver washes out on mid-tone
-  /// badges), flipped by perceived luminance so any badge stays legible.
-  static ConsoleColor onColor(ConsoleColor bg) {
-    final luma = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
-    return luma > 140 ? Ansi256.grey0_16 : Ansi256.grey100_231;
+  /// Text on every layer badge — a soft near-black, >= 7.0 on any
+  /// [badgeFor] background.
+  static const ConsoleColor badgeText = Ansi256.grey11_234;
+
+  /// Badge backgrounds of the pre-defined layers: the nearest ANSI-256
+  /// pastels to their Catppuccin Mocha accents (blue, lavender, teal, mauve,
+  /// sapphire, yellow, green, sky, subtext1).
+  static const badges = <String, ConsoleColor>{
+    'App': Ansi256.skyBlue2_111,
+    'State': Ansi256.lightSteelBlue_147,
+    'Route': Ansi256.darkSlateGray3_116,
+    'UI': Ansi256.plum2_183,
+    'Network': Ansi256.steelBlue1_81,
+    'Storage': Ansi256.navajoWhite1_223,
+    'Auth': Ansi256.darkSeaGreen3_150,
+    'Analytics': Ansi256.skyBlue1_117,
+    'Platform': Ansi256.grey78_251,
+  };
+
+  /// Badge background for layer [name] painted [accent]: the pre-defined
+  /// layer's [badges] entry while [accent] is still its [domains] default,
+  /// else [accent] lifted to a pastel of its hue family — each channel snaps
+  /// to its nearest xterm cube level, then rises into the cube's upper half
+  /// (>= 175), which keeps [badgeText] at >= 7.0. The strata TUI lifts
+  /// custom layers by the same rule.
+  static ConsoleColor badgeFor(String? name, ConsoleColor accent) {
+    final key = name ?? 'App';
+    final named = badges[key];
+    if (named != null && domains[key] == accent) return named;
+    int lift(int v) => v < 115 ? 3 : (v < 195 ? 4 : 5);
+    return IndexedColor(
+      16 + 36 * lift(accent.r) + 6 * lift(accent.g) + lift(accent.b),
+    );
   }
 
   /// [c] as a `#rrggbb` hex string (lowercase, zero-padded).

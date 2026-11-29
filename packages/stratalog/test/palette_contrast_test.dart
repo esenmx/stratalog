@@ -41,6 +41,79 @@ void main() {
     });
   }
 
+  group('badges', () {
+    const minBadgeRatio = 7.0; // WCAG AAA
+    final textLum = luminance(
+      LogPalette.badgeText.r,
+      LogPalette.badgeText.g,
+      LogPalette.badgeText.b,
+    );
+    double onBadge(ConsoleColor bg) =>
+        contrast(luminance(bg.r, bg.g, bg.b), textLum);
+
+    test('pre-defined badges pass >= $minBadgeRatio under badgeText', () {
+      final failures = [
+        for (final MapEntry(key: name, value: bg) in LogPalette.badges.entries)
+          if (onBadge(bg) < minBadgeRatio)
+            '$name ${LogPalette.hex(bg)} -> ${onBadge(bg).toStringAsFixed(2)}',
+      ];
+      check(because: failures.join('\n'), failures).isEmpty();
+    });
+
+    test('any accent lifts to a badge passing >= $minBadgeRatio', () {
+      final accents = <ConsoleColor>[
+        for (var i = 0; i < 256; i++) IndexedColor(i),
+        for (var v = 0; v < 0x1000000; v += 0x010307) RgbColor.hex(v),
+      ];
+      final failures = [
+        for (final accent in accents)
+          if (LogPalette.badgeFor('Custom', accent) case final bg
+              when onBadge(bg) < minBadgeRatio)
+            '$accent -> ${LogPalette.hex(bg)}',
+      ];
+      check(because: failures.take(10).join('\n'), failures).isEmpty();
+    });
+
+    test('pre-defined layers keep their badge until recolored', () {
+      for (final MapEntry(key: name, value: accent)
+          in LogPalette.domains.entries) {
+        check<ConsoleColor?>(LogPalette.badgeFor(name, accent))
+            .equals(LogPalette.badges[name]);
+      }
+      check<ConsoleColor?>(LogPalette.badgeFor(null, LogPalette.app))
+          .equals(LogPalette.badges['App']);
+      check(LogPalette.badgeFor('Network', Ansi256.green4_28))
+          .equals(const IndexedColor(151)); // #008700 lifted, not the default
+    });
+
+    // Shared with strata's ui/theme_test.go: both lift the same colors to
+    // the same pastels.
+    test('lift matches strata pastel', () {
+      check({
+        for (final hex in [
+          0x0087ff,
+          0x000000,
+          0x808080,
+          0xd700ff,
+          0x008700,
+          0x878700,
+          0xffffff,
+        ])
+          LogPalette.hex(RgbColor.hex(hex)): LogPalette.hex(
+            LogPalette.badgeFor('Custom', RgbColor.hex(hex)),
+          ),
+      }).deepEquals({
+        '#0087ff': '#afd7ff',
+        '#000000': '#afafaf',
+        '#808080': '#d7d7d7',
+        '#d700ff': '#ffafff',
+        '#008700': '#afd7af',
+        '#878700': '#d7d7af',
+        '#ffffff': '#ffffff',
+      });
+    });
+  });
+
   test('severity band hues are exclusive to severity colors', () {
     // Red/orange/hot-pink must always mean "how bad", never "which layer".
     final severity = {

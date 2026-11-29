@@ -61,6 +61,8 @@ When the app hot-restarts or relaunches, `strata` keeps its records, reconnects 
 | `G`/`End`, `g`/`Home` | jump to the end and follow (under wrap, a last row taller than the screen shows its last screenful); jump to the top |
 | `c`, `?`, `q`/`Ctrl-C` | clear, toggle key help bar, quit |
 
+Colors follow [Catppuccin](https://github.com/catppuccin/palette): Mocha on dark terminals, Latte (darkened where needed for WCAG AA) on light ones, picked from the background the terminal reports at startup. Layer badges are Mocha pastels under dark text on either.
+
 To leave the stream out, call `configureLogging(vmStream: false)`.
 
 ## Development

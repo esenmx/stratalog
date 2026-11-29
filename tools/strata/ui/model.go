@@ -27,25 +27,11 @@ const MaxEntries = 10_000
 
 const restartedLabel = "session restarted"
 
-// Palette hex values drawn from stratalog's WCAG-verified Ansi256 palette
-// (>= 3.0 contrast on solarized light/dark and soft-gray light/dark).
-const (
-	hexKey     = "#0087ff" // Ansi256.dodgerBlue1_33
-	hexString  = "#00875f" // Ansi256.springGreen4_29
-	hexLiteral = "#875fff" // Ansi256.slateBlue1_99
-	hexError   = "#d75f5f" // Ansi256.indianRed_167
-	hexCursor  = "#d75f00" // Ansi256.darkOrange3_166
-)
-
+// Theme-independent styles; colored ones live in [theme].
 var (
-	dimStyle     = lipgloss.NewStyle().Faint(true)
-	keyStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(hexKey))
-	stringStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color(hexString))
-	literalStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(hexLiteral))
-	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color(hexError))
-	cursorStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(hexCursor))
-	matchStyle   = lipgloss.NewStyle().Bold(true).Underline(true)
-	statusStyle  = lipgloss.NewStyle().Reverse(true)
+	dimStyle    = lipgloss.NewStyle().Faint(true)
+	matchStyle  = lipgloss.NewStyle().Bold(true).Underline(true)
+	statusStyle = lipgloss.NewStyle().Reverse(true)
 )
 
 // Options configures a [Model]'s initial filters and target mode.
@@ -157,15 +143,15 @@ func (r row) matchesSlot(id rowID) bool {
 }
 
 type layerBadge struct {
-	name    string
-	color   string
-	onColor string
+	name  string
+	color string
 }
 
 // Model is the TUI state.
 type Model struct {
 	target string
 	replay bool
+	th     theme // Mocha until the terminal reports a light background
 
 	entries  []*Entry
 	entryIdx map[*Entry]int // chronological position for cursor anchoring
@@ -234,6 +220,7 @@ func NewWithOptions(opts Options) *Model {
 	return &Model{
 		target:      opts.Target,
 		replay:      opts.Replay,
+		th:          newTheme(true),
 		entryIdx:    map[*Entry]int{},
 		follow:      !opts.Replay,
 		filter:      in,
@@ -246,8 +233,9 @@ func NewWithOptions(opts Options) *Model {
 	}
 }
 
-// Init implements tea.Model.
-func (m *Model) Init() tea.Cmd { return nil }
+// Init implements tea.Model; it asks the terminal for its background so
+// [theme] can match it.
+func (m *Model) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -259,6 +247,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case recordMsg:
 		m.malformed = msg.malformed
 		m.addRecord(msg.item)
+	case tea.BackgroundColorMsg:
+		m.th = newTheme(msg.IsDark())
 	case connMsg:
 		m.malformed = msg.malformed
 		m.state, m.stateDetail = msg.state, msg.detail
@@ -747,9 +737,8 @@ func (m *Model) addRecord(it vmservice.Item) {
 		key := strings.ToLower(it.Rec.Layer)
 		if _, exists := m.knownLayers[key]; !exists || it.Rec.Color != "" {
 			m.knownLayers[key] = layerBadge{
-				name:    termsafe.Line(it.Rec.Layer),
-				color:   it.Rec.Color,
-				onColor: it.Rec.OnColor,
+				name:  termsafe.Line(it.Rec.Layer),
+				color: it.Rec.Color,
 			}
 		}
 	}
@@ -1275,18 +1264,13 @@ func (m *Model) layerBarView() string {
 		if i < 9 {
 			prefix = fmt.Sprintf("%d:", i+1)
 		}
-		style := lipgloss.NewStyle()
-		if !active {
-			style = style.Faint(true)
-		} else if l.color != "" {
-			style = style.Background(lipgloss.Color(l.color))
-			if l.onColor != "" {
-				style = style.Foreground(lipgloss.Color(l.onColor))
-			}
+		style := dimStyle
+		if active {
+			style = badgeStyle(l.name, l.color).UnsetBold()
 		}
 		chip := fmt.Sprintf("%s[%s]%s", prefix, check, style.Render(" "+l.name+" "))
 		if i == m.layerCursor {
-			chip = cursorStyle.Render("▸") + chip
+			chip = m.th.cursor.Render("▸") + chip
 		}
 		parts = append(parts, chip)
 	}
@@ -1388,7 +1372,7 @@ func (m *Model) renderRow(i int) string {
 	r := m.rows[i]
 	gutter := "  "
 	if i == m.cursor {
-		gutter = cursorStyle.Render("❯ ")
+		gutter = m.th.cursor.Render("❯ ")
 	}
 	const indent = "    "
 	switch r.kind {
@@ -1402,17 +1386,17 @@ func (m *Model) renderRow(i int) string {
 	case rowText:
 		return gutter + indent + m.highlight(r.text, lipgloss.NewStyle())
 	case rowErrorLabel:
-		return gutter + indent + errorStyle.Bold(true).Render(r.text)
+		return gutter + indent + m.th.err.Bold(true).Render(r.text)
 	case rowErrorText:
-		return gutter + indent + "  " + m.highlight(r.text, errorStyle)
+		return gutter + indent + "  " + m.highlight(r.text, m.th.err)
 	case rowStackLabel:
-		return gutter + indent + marker(r.node) + errorStyle.Render(r.text) + " " + dimStyle.Render(r.node.Summary())
+		return gutter + indent + marker(r.node) + m.th.err.Render(r.text) + " " + dimStyle.Render(r.node.Summary())
 	case rowStackLine:
 		return gutter + indent + "    " + m.highlight(r.text, dimStyle)
 	case rowNode:
 		return gutter + indent + strings.Repeat("  ", r.depth) + marker(r.node) + m.nodeLabel(r) + m.nodeValue(r.node)
 	case rowScalarLine:
-		return gutter + indent + strings.Repeat("  ", r.depth) + "  " + m.highlight(r.text, stringStyle)
+		return gutter + indent + strings.Repeat("  ", r.depth) + "  " + m.highlight(r.text, m.th.str)
 	}
 	return gutter
 }
@@ -1426,26 +1410,20 @@ func (m *Model) renderHeader(e *Entry) string {
 			mark = "▾ "
 		}
 	}
-	badge := lipgloss.NewStyle().Bold(true)
-	if r.Color != "" {
-		badge = badge.Background(lipgloss.Color(r.Color))
-	}
-	if r.OnColor != "" {
-		badge = badge.Foreground(lipgloss.Color(r.OnColor))
-	}
+	badge := badgeStyle(r.Layer, r.Color)
 	isoTag := ""
 	if r.IsolateName != "" && r.IsolateName != "main" {
 		isoTag = " " + dimStyle.Render("@"+termsafe.Line(r.IsolateName))
 	}
 	level := "[" + termsafe.Line(r.Level) + "]"
-	if r.LevelColor != "" {
-		level = lipgloss.NewStyle().Foreground(lipgloss.Color(r.LevelColor)).Render(level)
+	if style, ok := m.th.level(r.Severity); ok {
+		level = style.Render(level)
 	}
 	msg := m.highlight(r.FirstLine(), lipgloss.NewStyle())
 	tail := ""
 	if !e.Open {
 		if errText := r.InlineError(); errText != "" {
-			tail += "  " + m.highlight("✗ "+errText, errorStyle)
+			tail += "  " + m.highlight("✗ "+errText, m.th.err)
 		} else if prev := e.preview(); prev != "" {
 			tail += "  " + dimStyle.Render(prev)
 		}
@@ -1469,7 +1447,7 @@ func (m *Model) nodeLabel(r row) string {
 	if r.index >= 0 {
 		return dimStyle.Render(fmt.Sprintf("%d: ", r.index))
 	}
-	return m.highlight(r.node.Key, keyStyle) + ": "
+	return m.highlight(r.node.Key, m.th.key) + ": "
 }
 
 func (m *Model) nodeValue(n *tree.Node) string {
@@ -1481,11 +1459,11 @@ func (m *Model) nodeValue(n *tree.Node) string {
 		if n.Open {
 			return count
 		}
-		return m.highlight(`"`+n.Lines[0]+` …"`, stringStyle) + " " + count
+		return m.highlight(`"`+n.Lines[0]+` …"`, m.th.str) + " " + count
 	case n.IsString:
-		return m.highlight(n.Literal, stringStyle)
+		return m.highlight(n.Literal, m.th.str)
 	case n.Literal == "true" || n.Literal == "false" || n.Literal == "null":
-		return literalStyle.Render(n.Literal)
+		return m.th.literal.Render(n.Literal)
 	default:
 		return m.highlight(n.Literal, lipgloss.NewStyle())
 	}

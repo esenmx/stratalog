@@ -56,7 +56,7 @@ payments.info('Order captured', data: {'id': 8123});
 
 ## Colors — never hand-pick
 
-Every color must pass WCAG ≥ 3.0 on solarized light/dark AND soft-gray light/dark. Sweep candidates with `dart run tool/contrast_report.dart` from `packages/stratalog` in the stratalog repo; its `test/palette_contrast_test.dart` enforces. Red/orange/hot-pink band = severity only, never a layer.
+Every color must pass WCAG ≥ 3.0 on solarized light/dark AND soft-gray light/dark (it paints the gutter; the badge is its automatic pastel lift, `LogPalette.badgeFor`, always ≥ 7.0 under `LogPalette.badgeText`). Sweep candidates with `dart run tool/contrast_report.dart` from `packages/stratalog` in the stratalog repo; its `test/palette_contrast_test.dart` enforces. Red/orange/hot-pink band = severity only, never a layer.
 
 ## Crash reporting
 

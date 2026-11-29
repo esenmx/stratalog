@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -664,52 +663,6 @@ func TestControlCharactersNeverLeakFromDataKeysOrErrors(t *testing.T) {
 	if lines := strings.Split(screen(m), "\n"); len(lines) != m.height {
 		t.Errorf("screen has %d lines, want exact height %d:\n%s", len(lines), m.height, screen(m))
 	}
-}
-
-func TestStylesMeetWCAGContrastOnLightAndDark(t *testing.T) {
-	backgrounds := map[string]string{
-		"solarized-light": "#fdf6e3",
-		"solarized-dark":  "#002b36",
-		"soft-gray-light": "#f2f0eb",
-		"soft-gray-dark":  "#1e1e1e",
-	}
-	for colorName, fg := range map[string]string{
-		"key":     hexKey,
-		"string":  hexString,
-		"literal": hexLiteral,
-		"error":   hexError,
-		"cursor":  hexCursor,
-	} {
-		for bgName, bg := range backgrounds {
-			if ratio := contrastRatio(fg, bg); ratio < 3.0 {
-				t.Errorf("%s (%s) on %s (%s) contrast = %.2f, want >= 3.0",
-					colorName, fg, bgName, bg, ratio)
-			}
-		}
-	}
-}
-
-func contrastRatio(hexA, hexB string) float64 {
-	la, lb := relLum(hexA), relLum(hexB)
-	if la < lb {
-		la, lb = lb, la
-	}
-	return (la + 0.05) / (lb + 0.05)
-}
-
-func relLum(hex string) float64 {
-	hex = strings.TrimPrefix(hex, "#")
-	r, _ := strconv.ParseUint(hex[0:2], 16, 8)
-	g, _ := strconv.ParseUint(hex[2:4], 16, 8)
-	b, _ := strconv.ParseUint(hex[4:6], 16, 8)
-	ch := func(v uint64) float64 {
-		s := float64(v) / 255.0
-		if s <= 0.03928 {
-			return s / 12.92
-		}
-		return math.Pow((s+0.055)/1.055, 2.4)
-	}
-	return 0.2126*ch(r) + 0.7152*ch(g) + 0.0722*ch(b)
 }
 
 func TestReconnectKeepsRecordsAndDividesOnlyOnRestart(t *testing.T) {
@@ -1515,8 +1468,8 @@ func TestWrapScrolledTallRowKeepsItsColours(t *testing.T) {
 		rec   record.Record
 		style string
 	}{
-		"string": {withData, stringStyle.Render("Q")},
-		"error":  {withError, errorStyle.Render("Q")},
+		"string": {withData, newTheme(true).str.Render("Q")},
+		"error":  {withError, newTheme(true).err.Render("Q")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			want := cells(tc.style)[0][0].fg

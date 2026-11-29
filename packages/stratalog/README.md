@@ -9,7 +9,7 @@ Opinionated structured logging for Dart & Flutter, built on [chirp](https://pub.
 ```
 
 - **Layer loggers** — nine pre-defined, non-overlapping domains (`LogLayer.network`, `LogLayer.auth`, …), each a `const` value rendering as a colored badge with a matching left gutter. Declare your own the same way: `const payments = LogLayer('Payments', color: Ansi256.springGreen4_29)` — omit `color` for a stable contrast-verified hash pick.
-- **Theme-adaptive colors** — every hue passes WCAG ≥ 3.0 contrast on solarized light/dark *and* soft-gray light/dark backgrounds, enforced by a test. Red/orange/hot-pink are reserved for severity, so hue always separates *where* from *how bad*.
+- **Theme-adaptive colors** — every gutter and level hue passes WCAG ≥ 3.0 contrast on solarized light/dark *and* soft-gray light/dark backgrounds; badges are soft [Catppuccin](https://github.com/catppuccin/palette)-derived pastels under near-black text at WCAG AAA (≥ 7.0) on any terminal, custom colors included. Tests enforce both. Red/orange/hot-pink are reserved for severity, so hue always separates *where* from *how bad*.
 - **Pluggable crash reporting** — implement the 2-method `CrashReporter` against Crashlytics, Sentry, or anything else; stratalog carries no vendor dependency.
 - **Stack taps** — Dio, Drift, gRPC, ConnectRPC, Riverpod, bloc, auto_route, FirebaseAuth, FirebaseAnalytics, Crashlytics and Sentry, each a separate `stratalog_*` package so unused dependencies stay out of your graph.
 - Debug builds log via `dart:developer` (no garbled ANSI from the daemon's `print` chunker); release builds emit single-line JSON for pipelines.
@@ -176,4 +176,4 @@ final analytics = LoggerAnalytics(FirebaseAnalytics.instance);
 
 ## Changing colors
 
-Custom layers carry their color at the declaration (`LogLayer('Payments', color: …)`); `configureLogging(domainColors: {'Auth': …})` overlays the pre-defined ones. Before picking a color, sweep candidates with `dart run tool/contrast_report.dart` — `flutter test` fails if a palette color drops below 3.0 contrast on any target background.
+Custom layers carry their color at the declaration (`LogLayer('Payments', color: …)`); `configureLogging(domainColors: {'Auth': …})` overlays the pre-defined ones. Before picking a color, sweep candidates with `dart run tool/contrast_report.dart` — `flutter test` fails if a palette color drops below 3.0 contrast on any target background. Badges need no pick: `LogPalette.badgeFor` lifts any color to a pastel of its hue that keeps badge text at ≥ 7.0.

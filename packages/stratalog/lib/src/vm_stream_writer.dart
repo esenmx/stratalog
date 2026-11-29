@@ -123,7 +123,7 @@ final class VmStreamWriter({
       'severity': record.level.severity,
       'layer': record.loggerName ?? 'App',
       'color': LogPalette.hex(color),
-      'onColor': LogPalette.hex(LogPalette.onColor(color)),
+      'onColor': LogPalette.hex(LogPalette.badgeText),
       if (levelColor != null) 'levelColor': LogPalette.hex(levelColor),
       'message': record.message?.toString() ?? '',
       if (caller != null) ...{

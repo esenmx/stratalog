@@ -48,8 +48,8 @@ func TestDecodeContractFixture(t *testing.T) {
 		Level:    "info",
 		Severity: 200,
 		Layer:    "Network",
-		Color:    "#875fff",
-		OnColor:  "#ffffff",
+		Color:    "#0087af",
+		OnColor:  "#1c1c1c",
 		Message:  "← 200 GET https://api.example.com/users/42",
 	}
 	if !reflect.DeepEqual(r, want) {

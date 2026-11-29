@@ -28,7 +28,8 @@ final class const LogLayer(
   /// layer.
   final String name, {
 
-  /// Badge/gutter color; `null` falls back to `LogPalette.colorFor(name)`.
+  /// Gutter color, lifted to a pastel for the badge
+  /// (`LogPalette.badgeFor`); `null` falls back to `LogPalette.colorFor(name)`.
   final ConsoleColor? color,
 }) {
   /// Declares the layer named [name]; [color] paints its badge and gutter.

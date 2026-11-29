@@ -5,8 +5,8 @@
   "level": "info",
   "severity": 200,
   "layer": "Network",
-  "color": "#875fff",
-  "onColor": "#ffffff",
+  "color": "#0087af",
+  "onColor": "#1c1c1c",
   "message": "← 200 GET https://api.example.com/users/42",
   "data": {
     "status": 200,

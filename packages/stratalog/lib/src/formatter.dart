@@ -70,8 +70,8 @@ final class LeftBordered({
 ///
 /// Theme adaptivity: every hue comes from [LogPalette]'s contrast-verified
 /// set — readable on solarized and soft-gray backgrounds, light or dark.
-/// Badge text flips black/white by background luminance; low levels render
-/// in the terminal's default color.
+/// Layer badges use pastel backgrounds under fixed dark text; low levels
+/// render in the terminal's default color.
 final class StructuredLogFormatter({
   Map<String, ConsoleColor>? domainColors,
 
@@ -91,7 +91,8 @@ final class StructuredLogFormatter({
   /// [domainColors] entries overlay [LogPalette.domains].
   this;
 
-  /// Badge/gutter color per layer name, overlaid on [LogPalette.domains].
+  /// Gutter color per layer name (badges derive via [LogPalette.badgeFor]),
+  /// overlaid on [LogPalette.domains].
   final Map<String, ConsoleColor> domainColors = domainColors == null
       ? LogPalette.domains
       : {...LogPalette.domains, ...domainColors};
@@ -193,8 +194,8 @@ final class StructuredLogFormatter({
     return SpanSequence(
       children: [
         AnsiStyled(
-          foreground: LogPalette.onColor(themeColor),
-          background: themeColor,
+          foreground: LogPalette.badgeText,
+          background: LogPalette.badgeFor(record.loggerName, themeColor),
           bold: true,
           child: PlainText(' ${record.loggerName ?? "App"} '),
         ),
