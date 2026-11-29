@@ -50,11 +50,12 @@ type Entry struct {
 	Open    bool
 	Divider string
 
-	parseErr    bool
-	previewDone bool
-	previewText string
-	stack       *tree.Node
-	haystack    string // lowercased filter text, built on first match
+	parseErr      bool
+	expandPending bool
+	previewDone   bool
+	previewText   string
+	stack         *tree.Node
+	haystack      string // lowercased filter text, built on first match
 }
 
 // ConnState is the connection loop's state.
@@ -761,8 +762,13 @@ func (m *Model) expandAll() bool {
 func (m *Model) toggleAll() {
 	m.openAll = !m.openAll
 	for _, e := range m.entries {
-		if e.openable() {
-			e.setOpenAll(m.openAll)
+		if !e.openable() {
+			continue
+		}
+		if m.openAll {
+			e.Open, e.expandPending = true, true
+		} else {
+			e.setOpenAll(false)
 		}
 	}
 	screenRow := m.cursor - m.offset
@@ -795,7 +801,7 @@ func (m *Model) addRecord(it vmservice.Item) {
 // patched in place unless a full rebuild is already pending.
 func (m *Model) addEntry(e *Entry) {
 	if m.openAll && e.openable() {
-		e.setOpenAll(true)
+		e.Open, e.expandPending = true, true
 	}
 	m.nextSeq++
 	m.entryIdx[e] = m.nextSeq
@@ -1064,6 +1070,9 @@ func (m *Model) appendEntryRows(rows []row, e *Entry) []row {
 	if !e.Open {
 		return rows
 	}
+	if e.expandPending {
+		e.setOpenAll(true)
+	}
 	child := func(kind rowKind, text string, parent int) row {
 		text = termsafe.Line(strings.TrimSuffix(text, "\r"))
 		return row{kind: kind, entry: e, text: text, index: -1, parent: len(rows) - parent}
@@ -1183,7 +1192,7 @@ func (e *Entry) stackNode() *tree.Node {
 // header with the data root left open for the next single-level open.
 // Closing leaves never-parsed data and stack unparsed.
 func (e *Entry) setOpenAll(open bool) {
-	e.Open = open
+	e.Open, e.expandPending = open, false
 	t, s := e.Tree, e.stack
 	if open {
 		t, s = e.tree(), e.stackNode()

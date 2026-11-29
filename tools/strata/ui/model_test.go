@@ -1666,6 +1666,22 @@ func TestToggleAllCollapseUnderFollowAndWrapFillsBody(t *testing.T) {
 	}
 }
 
+func TestToggleAllDoesNotParseFilteredOutRecords(t *testing.T) {
+	m := newModel(t, stateTrace(), network())
+	send(m, keys("L", "L", "E")...) // ≥info hides stateTrace
+	send(m, RecordMsg(vmservice.Item{Rec: stateTrace()}, 0))
+	if m.entries[0].Tree != nil || m.entries[2].Tree != nil {
+		t.Fatal("toggleAll / addEntry parsed JSON for filtered-out records")
+	}
+	if m.entries[1].Tree == nil {
+		t.Fatal("visible record was not expanded")
+	}
+	send(m, slices.Repeat(keys("L"), 7)...) // cycle back to ≥trace
+	if !strings.Contains(screen(m), "items") {
+		t.Fatalf("deferred expand did not materialize once filter revealed record:\n%s", screen(m))
+	}
+}
+
 // controlRune is the test's own oracle for terminal-unsafe runes, independent
 // of termsafe.IsControl: C0, DEL, C1 and the U+2028/U+2029 line breaks.
 func controlRune(r rune) bool {
