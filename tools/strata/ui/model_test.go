@@ -575,6 +575,76 @@ func TestExpandAllThenCollapse(t *testing.T) {
 	}
 }
 
+func TestToggleAllOpensEveryRecordAndLaterArrivals(t *testing.T) {
+	m := newModel(t, network(), appBoot(), stateTrace())
+
+	send(m, key("E"))
+	if s := screen(m); !strings.Contains(s, `1: "b"`) || !strings.Contains(s, "items") {
+		t.Errorf("E did not open every record:\n%s", s)
+	}
+	if !strings.Contains(m.statusText(), "expanded") {
+		t.Errorf("status line %q lacks the expanded marker", m.statusText())
+	}
+
+	late := stateTrace()
+	late.Seq, late.Data = 4, json.RawMessage(`{"late":{"deep":true}}`)
+	send(m, RecordMsg(vmservice.Item{Rec: late}, 0))
+	if s := screen(m); !strings.Contains(s, "deep") {
+		t.Errorf("record arriving under E did not open fully:\n%s", s)
+	}
+
+	send(m, key("E"))
+	headers := lo.CountBy(m.rows, func(r row) bool { return r.kind == rowHeader })
+	if len(m.rows) != headers || headers != 4 {
+		t.Errorf("second E left %d rows for %d headers; want 4 header rows only", len(m.rows), headers)
+	}
+	if m.cursor != len(m.rows)-1 {
+		t.Errorf("following cursor at %d after collapse, want last row %d", m.cursor, len(m.rows)-1)
+	}
+
+	send(m, RecordMsg(vmservice.Item{Rec: network()}, 0))
+	if got := m.rows[len(m.rows)-1].kind; got != rowHeader || len(m.rows) != 5 {
+		t.Errorf("record after collapse-all arrived open (%d rows)", len(m.rows))
+	}
+}
+
+func TestToggleAllKeepsCursorOnItsRecord(t *testing.T) {
+	m := newModel(t, network(), appBoot(), stateTrace())
+	send(m, key("g"))
+	send(m, key("E"))
+	send(m, key("j"), key("j"), key("j"))
+	cur := m.rows[m.cursor].entry
+
+	send(m, key("E"))
+	if r := m.rows[m.cursor]; r.entry != cur || r.kind != rowHeader {
+		t.Errorf("collapse-all moved cursor off its record header: kind %d", r.kind)
+	}
+}
+
+func TestToggleAllKeepsCursorScreenRow(t *testing.T) {
+	recs := lo.Times(12, func(i int) record.Record {
+		r := network()
+		r.Seq = int64(i + 1)
+		return r
+	})
+	m := newModel(t, recs...)
+	send(m, key("g"))
+	for range 8 {
+		send(m, key("]"))
+	}
+	cur, screenRow := m.rows[m.cursor].entry, m.cursor-m.offset
+
+	for _, step := range []string{"expand", "collapse"} {
+		send(m, key("E"))
+		if r := m.rows[m.cursor]; r.entry != cur || r.kind != rowHeader {
+			t.Fatalf("%s: cursor left its record header", step)
+		}
+		if got := m.cursor - m.offset; got != screenRow {
+			t.Errorf("%s: cursor screen row %d, want %d", step, got, screenRow)
+		}
+	}
+}
+
 func TestControlCharactersNeverLeakFromDataKeysOrErrors(t *testing.T) {
 	evil := appBoot()
 	evil.Data = json.RawMessage("{\"k\\u001b]52;c;aGVsbG8=\\u0007\\nline2\": \"v\u009b2J\"}")

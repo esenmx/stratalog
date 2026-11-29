@@ -188,6 +188,7 @@ type Model struct {
 	follow     bool
 	wrap       bool
 	showHelp   bool
+	openAll    bool // E: every record, including later arrivals, fully open
 
 	filter    textinput.Model
 	filtering bool
@@ -389,6 +390,8 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		m.closeOrParent()
 	case "e":
 		m.expandAll()
+	case "E":
+		m.toggleAll()
 	case "w":
 		m.wrap = !m.wrap
 	case "y":
@@ -702,24 +705,28 @@ func (m *Model) expandAll() {
 	m.follow = false
 	m.dirty = true
 	if e.Open && e.fullyOpen() {
-		e.Open = false
-		if t := e.tree(); t != nil {
-			t.SetOpenAll(false)
-			t.Open = true
-		}
-		if s := e.stackNode(); s != nil {
-			s.Open = false
-		}
+		e.setOpenAll(false)
 		m.rebuild()
 		m.cursor = m.headerRow(e)
 		return
 	}
-	e.Open = true
-	if t := e.tree(); t != nil {
-		t.SetOpenAll(true)
+	e.setOpenAll(true)
+}
+
+// toggleAll flips [Model.openAll] and opens or closes every record to match,
+// keeping the cursor row at its screen position; a cursor inside a closing
+// record lands on its header via the rebuild anchor.
+func (m *Model) toggleAll() {
+	m.openAll = !m.openAll
+	for _, e := range m.entries {
+		if e.openable() {
+			e.setOpenAll(m.openAll)
+		}
 	}
-	if s := e.stackNode(); s != nil {
-		s.Open = true
+	screenRow := m.cursor - m.offset
+	m.rebuild()
+	if !m.follow {
+		m.offset = max(m.cursor-screenRow, 0)
 	}
 }
 
@@ -755,6 +762,9 @@ func (m *Model) addRecord(it vmservice.Item) {
 // addEntry appends e, dropping the oldest entry past [MaxEntries]. Rows are
 // patched in place unless a full rebuild is already pending.
 func (m *Model) addEntry(e *Entry) {
+	if m.openAll && e.openable() {
+		e.setOpenAll(true)
+	}
 	m.nextSeq++
 	m.entryIdx[e] = m.nextSeq
 	m.entries = append(m.entries, e)
@@ -1125,6 +1135,24 @@ func (e *Entry) stackNode() *tree.Node {
 	return e.stack
 }
 
+// setOpenAll opens e and every node beneath it, or closes it back to its
+// header with the data root left open for the next single-level open.
+// Closing leaves never-parsed data and stack unparsed.
+func (e *Entry) setOpenAll(open bool) {
+	e.Open = open
+	t, s := e.Tree, e.stack
+	if open {
+		t, s = e.tree(), e.stackNode()
+	}
+	if t != nil {
+		t.SetOpenAll(open)
+		t.Open = true
+	}
+	if s != nil {
+		s.Open = open
+	}
+}
+
 func (e *Entry) fullyOpen() bool {
 	if t := e.tree(); t != nil && !allOpen(t) {
 		return false
@@ -1203,7 +1231,7 @@ func (m *Model) View() tea.View {
 	return v
 }
 
-const helpLine = " j/k move · [/] record · Enter/l/h fold · e all · w wrap · y/Y copy · / filter · n/N match · L level · f/F layer · G follow · c clear · q quit"
+const helpLine = " j/k move · [/] record · Enter/l/h fold · e/E all · w wrap · y/Y copy · / filter · n/N match · L level · f/F layer · G follow · c clear · q quit"
 
 func (m *Model) wrappedLines(i int) []string {
 	s := m.renderRow(i)
@@ -1322,6 +1350,9 @@ func (m *Model) statusText() string {
 	}
 	if m.wrap {
 		parts = append(parts, "wrap")
+	}
+	if m.openAll {
+		parts = append(parts, "expanded")
 	}
 	if m.follow && !m.replay {
 		parts = append(parts, "following")

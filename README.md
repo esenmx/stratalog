@@ -52,6 +52,7 @@ When the app hot-restarts or relaunches, `strata` keeps its records, reconnects 
 | `Enter`/`Space` | open or close the record, JSON node, multi-line string, or stack trace |
 | `→`/`l`, `←`/`h` | open; close, or jump to parent |
 | `e` | expand or collapse the whole record |
+| `E` | expand or collapse every record; while expanded (status shows `expanded`), new records arrive fully open |
 | `w` | toggle soft-wrapping for long messages, URLs, and scalar strings |
 | `y` / `Y` | copy focused value/node/error/stack (`y`) or raw `record_v1` JSON (`Y`) to clipboard |
 | `/` (`n`/`N`, `Esc`) | substring filter with match highlighting (`n`/`N` next/prev hit; `Esc` clears anchored on current record) |
