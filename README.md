@@ -74,3 +74,5 @@ dart pub get           # resolves the whole workspace
 dart run melos analyze
 dart run melos test
 ```
+
+Try the strata TUI without an app: `make -C tools/strata demo` opens a capture covering every case (layer badges, levels, nested data, errors with stacks, rows taller than the screen, paging).
