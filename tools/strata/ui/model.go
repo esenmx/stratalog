@@ -1445,7 +1445,7 @@ func (m *Model) renderRow(i int) string {
 	case rowErrorText:
 		return gutter + indent + "  " + m.highlight(r.text, m.th.err)
 	case rowStackLabel:
-		return gutter + indent + marker(r.node) + m.th.err.Render(r.text) + " " + dimStyle.Render(r.node.Summary())
+		return gutter + indent + marker(r.node) + m.th.err.Render(r.text) + closedSummary(r.node)
 	case rowStackLine:
 		return gutter + indent + "    " + m.highlight(r.text, dimStyle)
 	case rowNode:
@@ -1505,15 +1505,25 @@ func (m *Model) nodeLabel(r row) string {
 	return m.highlight(r.node.Key, m.th.key) + ": "
 }
 
+// closedSummary is " {…} N keys" and the like after a closed node's label;
+// an open node shows its children instead, so nothing.
+func closedSummary(n *tree.Node) string {
+	if n.Open && n.Foldable() {
+		return ""
+	}
+	return " " + dimStyle.Render(n.Summary())
+}
+
+// nodeValue follows a node's label; an open container or multi-line string
+// shows nothing, its rows below already show the content.
 func (m *Model) nodeValue(n *tree.Node) string {
 	switch {
+	case n.Open && n.Foldable():
+		return ""
 	case n.Kind != tree.Scalar:
 		return dimStyle.Render(n.Summary())
 	case len(n.Lines) > 1:
 		count := dimStyle.Render(fmt.Sprintf("(%d lines)", len(n.Lines)))
-		if n.Open {
-			return count
-		}
 		return m.highlight(`"`+n.Lines[0]+` …"`, m.th.str) + " " + count
 	case n.IsString:
 		return m.highlight(n.Literal, m.th.str)

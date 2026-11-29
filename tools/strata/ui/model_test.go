@@ -181,6 +181,28 @@ func TestRightOpensRecordOneLevelPerPress(t *testing.T) {
 	if !strings.Contains(s, `name: "Jane"`) {
 		t.Errorf("opening body did not show its keys:\n%s", s)
 	}
+	if strings.Contains(s, "{…}") || strings.Contains(s, "3 keys") {
+		t.Errorf("open body still shows its closed summary:\n%s", s)
+	}
+}
+
+func TestOpenRowsDropTheirClosedSummary(t *testing.T) {
+	r := network()
+	r.Data = json.RawMessage(`{"tags":["a","b"],"sql":"SELECT *\nFROM users"}`)
+	r.Stack = "#0 main (a.dart:1)\n#1 run (b.dart:2)"
+	m := newModel(t, r)
+	send(m, key("E"))
+	s := screen(m)
+	for _, gone := range []string{"[…]", "2 items", "(2 lines)"} {
+		if strings.Contains(s, gone) {
+			t.Errorf("fully open record still shows %q:\n%s", gone, s)
+		}
+	}
+	for _, want := range []string{"tags:", `"a"`, "sql:", "FROM users", "Stack Trace:", "run (b.dart:2)"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("fully open record lacks %q:\n%s", want, s)
+		}
+	}
 }
 
 func TestMultiLineStringInDataFoldsIntoLines(t *testing.T) {
