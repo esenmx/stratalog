@@ -119,7 +119,7 @@ func TestBackgroundReplySwitchesTheme(t *testing.T) {
 	rec := network()
 	rec.Severity, rec.Level = 400, "warning"
 	m := newModel(t, rec)
-	send(m, key("e"))
+	send(m, key("enter"))
 	if !strings.Contains(m.View().Content, sgrFG(mocha.Key)) {
 		t.Fatalf("dark default lacks Mocha key color")
 	}

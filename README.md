@@ -47,18 +47,20 @@ When the app hot-restarts or relaunches, `strata` keeps its records, reconnects 
 
 | Key | Action |
 |---|---|
-| `↑`/`↓`, `j`/`k`, mouse wheel, `PgUp`/`PgDn`, `Ctrl-B`/`Ctrl-F`, `Ctrl-U`/`Ctrl-D` | move / scroll / page / half page; under wrap, all of them scroll through a row taller than the screen first (status shows `line a-b/n`) |
-| `[`/`]`, `K`/`J` | jump to previous / next record header |
-| `Enter`/`Space` | open or close the record, JSON node, multi-line string, or stack trace |
-| `→`/`l`, `←`/`h` | open; close, or jump to parent |
-| `e` | expand or collapse the whole record |
+| `↑`/`↓` | on a record: previous / next record, first scrolling through the current record's rows below the screen (or its header above); inside a record: previous / next row |
+| `→` | on a record: open one level deeper per press, starting collapsed; once fully open, step onto its first expandable row. Inside: open the row, or step onto the first expandable row it holds |
+| `←` | on a record: close its deepest open level, then the record; inside: close the row, or go up to its parent |
+| `Enter`/`Space` | on a record: expand or collapse the whole record; inside: open or close the row |
+| `Tab`/`Shift-Tab` | jump to the next / previous expandable row: records with a body, and nested objects, arrays, multi-line strings and stacks inside expanded records |
+| `Esc` | from inside a record, back to its header |
+| `PgUp`/`PgDn`, mouse wheel | page / scroll without skipping a line; the cursor stays on records unless it was inside one. Under wrap, a row taller than the screen takes the cursor and scrolls through first (status shows `line a-b/n`) |
 | `E` | expand or collapse every record; while expanded (status shows `expanded`), new records arrive fully open |
 | `w` | toggle soft-wrapping for long messages, URLs, and scalar strings |
 | `y` / `Y` | copy focused value/node/error/stack (`y`) or raw `record_v1` JSON (`Y`) to clipboard |
 | `/` (`n`/`N`, `Esc`) | substring filter with match highlighting (`n`/`N` next/prev hit; `Esc` clears anchored on current record) |
 | `f` / `F` | toggle layer filter chips (`←`/`→` move, `1`–`9` / `Space` toggle, `a` all); `F` clears layer filter |
 | `L` | cycle minimum chirp level (`trace` → `debug` → `info` → `notice` → `success` → `warning` → `error` → `critical` → `wtf`) |
-| `G`/`End`, `g`/`Home` | jump to the end and follow (under wrap, a last row taller than the screen shows its last screenful); jump to the top |
+| `End`, `Home` | jump to the end and follow (under wrap, a last row taller than the screen shows its last screenful); jump to the top |
 | `c`, `?`, `q`/`Ctrl-C` | clear, toggle key help bar, quit |
 
 Colors follow [Catppuccin](https://github.com/catppuccin/palette): Mocha on dark terminals, Latte (darkened where needed for WCAG AA) on light ones, picked from the background the terminal reports at startup. Layer badges are Mocha pastels under dark text on either.

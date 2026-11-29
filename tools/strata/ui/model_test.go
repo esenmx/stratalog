@@ -105,13 +105,28 @@ func key(name string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyPgUp}
 	case "pgdown":
 		return tea.KeyPressMsg{Code: tea.KeyPgDown}
-	case "ctrl+u", "ctrl+d", "ctrl+b", "ctrl+f":
-		return tea.KeyPressMsg{Code: rune(name[len(name)-1]), Mod: tea.ModCtrl}
 	case "space":
 		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
+	case "shift+tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
 	}
 	r := []rune(name)[0]
 	return tea.KeyPressMsg{Code: r, Text: name}
+}
+
+// stepInside moves the cursor from its fully open record's header onto the
+// first body row by keys: → onto the first expandable row, then ↑ to the top.
+func stepInside(t *testing.T, m *Model) {
+	t.Helper()
+	send(m, key("right"))
+	for !m.onHeader() && m.rows[m.cursor-1].kind != rowHeader {
+		send(m, key("up"))
+	}
+	if m.onHeader() {
+		t.Fatal("→ did not step inside the record")
+	}
 }
 
 func keys(names ...string) []tea.Msg {
@@ -145,13 +160,13 @@ func TestBareCallerRecordShowsNoFakeDisclosureTriangle(t *testing.T) {
 	}
 }
 
-func TestEnterOpensRecordIntoTree(t *testing.T) {
+func TestRightOpensRecordOneLevelPerPress(t *testing.T) {
 	m := newModel(t, appBoot(), network())
 	if strings.Contains(screen(m), "body:") {
 		t.Fatal(`"body:" shown before opening`)
 	}
 
-	send(m, key("enter"))
+	send(m, key("right"))
 
 	s := screen(m)
 	if !strings.Contains(s, "body: {…} 3 keys") {
@@ -161,8 +176,9 @@ func TestEnterOpensRecordIntoTree(t *testing.T) {
 		t.Errorf("nested body opened too:\n%s", s)
 	}
 
-	send(m, keys("down", "down", "down", "enter")...) // caller, status, body → open body
-	if s := screen(m); !strings.Contains(s, `name: "Jane"`) {
+	send(m, key("right")) // next level: body opens
+	s = screen(m)
+	if !strings.Contains(s, `name: "Jane"`) {
 		t.Errorf("opening body did not show its keys:\n%s", s)
 	}
 }
@@ -173,7 +189,7 @@ func TestMultiLineStringInDataFoldsIntoLines(t *testing.T) {
 	r.Data = json.RawMessage(`{"sql":"SELECT *\nFROM users\nWHERE id = 42"}`)
 	m := newModel(t, r)
 
-	send(m, key("e"))
+	send(m, key("enter"))
 	s := screen(m)
 	if !strings.Contains(s, "FROM users") || !strings.Contains(s, "WHERE id = 42") {
 		t.Errorf("multi-line JSON string did not unfold into lines:\n%s", s)
@@ -185,7 +201,7 @@ func TestWrapAndYankUnelidedValues(t *testing.T) {
 	r := network()
 	r.Data = json.RawMessage(fmt.Sprintf(`{"url":%q}`, long))
 	m := sizedModel(t, 60, 20, r)
-	send(m, key("e"))
+	send(m, key("enter"))
 
 	if strings.Contains(screen(m), "cursor=abcdef1234567890") {
 		t.Fatal("expected long URL to truncate before wrap toggle")
@@ -232,7 +248,14 @@ func TestYankCopiesTheFocusedRowsText(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := newModel(t, r)
 			send(m, RecordMsg(vmservice.Item{Rec: appBoot(), Restarted: true}, 0))
-			send(m, keys("g", "e")...)
+			send(m, keys("g", "enter")...)
+			switch tc.kind {
+			case rowHeader:
+			case rowDivider: // keys never rest on a divider; place the cursor
+				m.cursor = slices.IndexFunc(m.rows, func(r row) bool { return r.kind == rowDivider })
+			default:
+				stepInside(t, m)
+			}
 			at := func() bool {
 				cur := m.rows[m.cursor]
 				return cur.kind == tc.kind && (tc.node == "" || cur.node.Key == tc.node)
@@ -509,7 +532,7 @@ func TestLevelCycleCoversChirpLevelsIncludingCritical(t *testing.T) {
 
 func TestLeftClosesThenJumpsToParent(t *testing.T) {
 	m := newModel(t, network())
-	send(m, keys("enter", "down", "down", "down", "enter", "down")...) // caller, status, body -> open body -> body.id
+	send(m, keys("right", "tab", "enter", "down")...) // open, jump to body, open it, body.id
 
 	if r, _ := m.current(); r.kind != rowNode || r.node.Key != "id" {
 		t.Fatalf("cursor on %+v, want body.id", r)
@@ -528,25 +551,32 @@ func TestLeftClosesThenJumpsToParent(t *testing.T) {
 	}
 }
 
-func TestFoldKeysToggleOpenAndStepIn(t *testing.T) {
+func TestFoldKeysStepDepthFromHeaderAndRowsInside(t *testing.T) {
 	m := newModel(t, network())
 	for i, step := range []struct {
 		key, at string // at: the cursor row's node key, or its kind
 		rows    int
 	}{
-		{"right", "header", 4}, // opens: caller, status, body
-		{"right", "caller", 4}, // steps in
-		{"left", "header", 4},  // jumps to the parent
-		{"enter", "header", 1},
-		{"space", "header", 4},
-		{"down", "caller", 4},
-		{"down", "status", 4},
-		{"down", "body", 4},
-		{"right", "body", 7}, // opens: id, name, tags
-		{"right", "id", 7},
-		{"left", "body", 7},
-		{"enter", "body", 4},
-		{"space", "body", 7},
+		{"right", "header", 4}, // level 1: caller, status, body
+		{"right", "header", 7}, // level 2: id, name, tags
+		{"right", "header", 9}, // level 3: a, b
+		{"right", "body", 9},   // full depth: steps onto the first expandable row
+		{"right", "tags", 9},   // open body: onto its first expandable row
+		{"left", "tags", 7},    // inside, keys act on the row: closes tags
+		{"left", "body", 7},    // then its parent
+		{"esc", "header", 7},   // back to the header
+		{"left", "header", 4},  // closes the deepest level
+		{"left", "header", 1},  // then the record
+		{"enter", "header", 9}, // the whole record
+		{"space", "header", 1}, // and closed again
+		{"right", "header", 4}, // reopens collapsed, not where it left off
+		{"tab", "body", 4},     // next expandable row
+		{"up", "status", 4},    // inside, up walks rows
+		{"up", "caller", 4},
+		{"up", "header", 4},
+		{"tab", "body", 4},
+		{"enter", "body", 7},       // toggles the row
+		{"shift+tab", "header", 7}, // previous expandable row
 	} {
 		send(m, key(step.key))
 		r, _ := m.current()
@@ -563,14 +593,14 @@ func TestFoldKeysToggleOpenAndStepIn(t *testing.T) {
 func TestExpandAllThenCollapse(t *testing.T) {
 	m := newModel(t, network())
 
-	send(m, key("e"))
+	send(m, key("enter"))
 	if s := screen(m); !strings.Contains(s, `1: "b"`) {
-		t.Errorf("e did not open every node:\n%s", s)
+		t.Errorf("Enter did not open every node:\n%s", s)
 	}
 
-	send(m, key("e"))
+	send(m, key("enter"))
 	if len(m.rows) != 1 || m.cursor != 0 {
-		t.Errorf("second e left %d rows, cursor %d; want 1, 0", len(m.rows), m.cursor)
+		t.Errorf("second Enter left %d rows, cursor %d; want 1, 0", len(m.rows), m.cursor)
 	}
 }
 
@@ -629,9 +659,12 @@ func TestToggleAllKeepsCursorScreenRow(t *testing.T) {
 	m := newModel(t, recs...)
 	send(m, key("g"))
 	for range 8 {
-		send(m, key("]"))
+		send(m, key("down"))
 	}
 	cur, screenRow := m.rows[m.cursor].entry, m.cursor-m.offset
+	if screenRow != 8 {
+		t.Fatalf("setup screenRow = %d, want 8", screenRow)
+	}
 
 	for _, step := range []string{"expand", "collapse"} {
 		send(m, key("E"))
@@ -649,7 +682,7 @@ func TestControlCharactersNeverLeakFromDataKeysOrErrors(t *testing.T) {
 	evil.Data = json.RawMessage("{\"k\\u001b]52;c;aGVsbG8=\\u0007\\nline2\": \"v\u009b2J\"}")
 	evil.Error = "err\x1b[2J"
 	m := newModel(t, evil)
-	send(m, key("e"))
+	send(m, key("enter"))
 	send(m, ConnMsg(Disconnected, "bad\nline\x1b[2J", 0))
 
 	raw := ansi.Strip(m.View().Content)
@@ -712,7 +745,7 @@ func TestCapDropNeverLeavesALeadingDivider(t *testing.T) {
 	for _, r := range recs[:len(recs)-1] {
 		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
 	}
-	send(m, keys("g", "down", "down", "down", "down", "down")...) // onto r2
+	send(m, keys("g", "down", "down", "down", "down")...)         // headers: appBoot, appBoot, r0, r1, r2
 	send(m, RecordMsg(vmservice.Item{Rec: recs[len(recs)-1]}, 0)) // drops the first record
 
 	if m.rows[0].kind == rowDivider {
@@ -776,7 +809,7 @@ func FuzzViewSafetyAndGeometry(f *testing.F) {
 			r.Data = json.RawMessage(rawData)
 		}
 		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
-		send(m, key("e"))
+		send(m, key("enter"))
 		if wrap {
 			send(m, key("w"))
 		}
@@ -918,7 +951,8 @@ func TestCursorStaysOnItsLineInsideMultiLineBlocksAcrossRebuilds(t *testing.T) {
 		} {
 			t.Run(line+"/"+name, func(t *testing.T) {
 				m := newModel(t, r)
-				send(m, keys("e", "g")...)
+				send(m, keys("enter", "g")...)
+				stepInside(t, m)
 				for range len(m.rows) {
 					if m.rows[m.cursor].text == line {
 						break
@@ -989,7 +1023,7 @@ func tallModelThen(t *testing.T, after ...record.Record) *Model {
 	r := appBoot()
 	r.Data = json.RawMessage(fmt.Sprintf(`{"blob":%q}`, blob))
 	m := sizedModel(t, tallW, tallH, append([]record.Record{r}, after...)...)
-	send(m, keys("g", "e", "w")...)
+	send(m, keys("g", "enter", "w")...)
 	return m
 }
 
@@ -1057,7 +1091,7 @@ func TestWrapTallRowShowsTheRightScreenful(t *testing.T) {
 	}{
 		"from below by key":       {[]record.Record{stateTrace()}, keys("G", "up"), true, "THE-END", "THE-START"},
 		"from below by wheel":     {[]record.Record{stateTrace()}, []tea.Msg{key("G"), wheelUp}, true, "THE-END", "THE-START"},
-		"from above after an up":  {[]record.Record{stateTrace()}, keys("G", "up", "g", "down", "down"), true, "THE-START", ""},
+		"from above after an up":  {[]record.Record{stateTrace()}, keys("G", "up", "g", "down"), true, "THE-START", ""}, // one down: the header steps straight onto the tall blob
 		"following, jump to end":  {nil, keys("G"), false, "THE-END", "THE-START"},
 		"following, record lands": {[]record.Record{stateTrace()}, []tea.Msg{key("G"), RecordMsg(vmservice.Item{Rec: long}, 0)}, false, "MSG-END", "MSG-START"},
 	} {
@@ -1079,13 +1113,14 @@ func TestWrapStatusShowsLinePositionInsideTallRow(t *testing.T) {
 		end                 bool
 		then                []tea.Msg
 	}{
-		"caller row":         {width: tallW, downs: 1},
-		"blob top":           {width: tallW, downs: 2, first: 1},
-		"one line down":      {width: tallW, downs: 3, first: 2},
+		// From the header, the first down steps onto the tall blob.
+		"caller row":         {width: tallW, then: keys("esc", "right", "up")},
+		"blob top":           {width: tallW, downs: 1, first: 1},
+		"one line down":      {width: tallW, downs: 2, first: 2},
 		"blob end":           {width: tallW, end: true},
-		"narrow":             {width: 30, downs: 2, first: 1},
-		"wheel down":         {width: tallW, downs: 2, then: []tea.Msg{wheelDown}, first: 1 + wheelStep},
-		"wheel down then up": {width: tallW, downs: 2, then: []tea.Msg{wheelDown, wheelDown, wheelUp}, first: 1 + wheelStep},
+		"narrow":             {width: 30, downs: 1, first: 1},
+		"wheel down":         {width: tallW, downs: 1, then: []tea.Msg{wheelDown}, first: 1 + wheelStep},
+		"wheel down then up": {width: tallW, downs: 1, then: []tea.Msg{wheelDown, wheelDown, wheelUp}, first: 1 + wheelStep},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := tallModel(t)
@@ -1183,15 +1218,13 @@ func TestWrapEveryLineReachableByDownAloneAndUpAlone(t *testing.T) {
 	last := stateTrace()
 	last.Message = "last " + tokens("z", 100)
 	m := sizedModel(t, 40, 12, short, tallHead, tallData, short, last)
-	send(m, keys("g", "]", "]", "e", "w", "g")...)
+	send(m, keys("g", "tab", "enter", "w", "g")...)
 	want := token.FindAllString(tokens("h", 120)+" "+tokens("d", 150)+" "+tokens("z", 100), -1)
 
 	// Down runs first in each pair so up starts from the bottom it reached.
 	for _, pair := range [][2]string{
 		{"down", "up"},
 		{"pgdown", "pgup"},
-		{"ctrl+f", "ctrl+b"},
-		{"ctrl+d", "ctrl+u"},
 	} {
 		send(m, key("g"))
 		for _, name := range pair {
@@ -1220,8 +1253,6 @@ func TestWrapSingleTallRowScrollsByPageAndHalfPage(t *testing.T) {
 	rec.Message = "SOLO-START " + strings.Repeat("word ", 600) + "SOLO-END"
 	for _, pair := range [][2]string{
 		{"pgdown", "pgup"},
-		{"ctrl+f", "ctrl+b"},
-		{"ctrl+d", "ctrl+u"},
 	} {
 		t.Run(pair[0]+"_"+pair[1], func(t *testing.T) {
 			m := sizedModel(t, tallW, tallH, rec)
@@ -1244,13 +1275,13 @@ func TestWrapLineOffSurvivesSiblingFoldAboveCursor(t *testing.T) {
 	rec.Data = json.RawMessage(fmt.Sprintf(`{"a":{"nested":1,"extra":2},"z":%q}`, "THE-START "+strings.Repeat("word ", 600)+"THE-END"))
 	m := sizedModel(t, tallW, tallH, rec)
 	// Open only the record header (leaving "a" folded), move onto tall "z", and scroll inside it.
-	send(m, append(keys("g", "enter", "w"), slices.Repeat(keys("down"), 7)...)...)
+	send(m, append(keys("g", "right", "w"), slices.Repeat(keys("down"), 7)...)...)
 	wantLineOff := m.lineOff
 	if wantLineOff == 0 {
 		t.Fatalf("setup did not advance lineOff inside z:\n%s", screen(m))
 	}
-	// Pressing "e" expands folded sibling "a" above "z", changing z.parent without leaving z.
-	send(m, key("e"))
+	// Pressing "E" expands folded sibling "a" above "z", changing z.parent without leaving z.
+	send(m, key("E"))
 	if m.lineOff != wantLineOff {
 		t.Errorf("expanding sibling above cursor reset lineOff from %d to %d", wantLineOff, m.lineOff)
 	}
@@ -1260,13 +1291,20 @@ func steppedUp(msg tea.Msg) bool {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch msg.String() {
-		case "up", "k", "pgup", "ctrl+b", "ctrl+u":
+		case "up", "k", "pgup":
 			return true
 		}
 	case tea.MouseWheelMsg:
 		return msg.Button == tea.MouseWheelUp
 	}
 	return false
+}
+
+// steppedIn reports whether msg may move the cursor into a record: Tab and
+// Shift+Tab jump to expandable rows, → steps in at full depth.
+func steppedIn(msg tea.Msg) bool {
+	k, ok := msg.(tea.KeyPressMsg)
+	return ok && slices.Contains([]string{"tab", "shift+tab", "right", "l"}, k.String())
 }
 
 func walkRecord(t *rapid.T, seq int64) tea.Msg {
@@ -1290,7 +1328,7 @@ func walkRecord(t *rapid.T, seq int64) tea.Msg {
 func TestWrapWalkKeepsBodyAndLineOffsetInBounds(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		m := NewWithOptions(Options{Target: "./.flutter.vmservice"})
-		send(m, tea.WindowSizeMsg{Width: tallW, Height: tallH}, key("w"), key("e"))
+		send(m, tea.WindowSizeMsg{Width: tallW, Height: tallH}, key("w"), key("enter"))
 		var seq int64
 		do := func(msgs ...tea.Msg) {
 			for _, msg := range msgs {
@@ -1314,9 +1352,6 @@ func TestWrapWalkKeepsBodyAndLineOffsetInBounds(t *testing.T) {
 			"wheel": func(t *rapid.T) {
 				do(rapid.SampledFrom([]tea.Msg{wheelDown, wheelUp}).Draw(t, "wheel"))
 			},
-			"half page": func(t *rapid.T) {
-				do(tea.KeyPressMsg{Code: rapid.SampledFrom([]rune{'u', 'd'}).Draw(t, "key"), Mod: tea.ModCtrl})
-			},
 			"resize": func(t *rapid.T) {
 				do(tea.WindowSizeMsg{Width: rapid.IntRange(1, 140).Draw(t, "width"), Height: rapid.IntRange(1, 50).Draw(t, "height")})
 			},
@@ -1327,8 +1362,8 @@ func TestWrapWalkKeepsBodyAndLineOffsetInBounds(t *testing.T) {
 			},
 			"key": func(t *rapid.T) {
 				do(key(rapid.SampledFrom([]string{
-					"pgup", "pgdown", "ctrl+b", "ctrl+f", "[", "]", "J", "K", "g", "G", "enter", "space", "right", "left",
-					"l", "h", "e", "w", "esc", "n", "N", "f", "1", "?", "L", "F", "c",
+					"pgup", "pgdown", "g", "G", "enter", "space", "right", "left",
+					"l", "h", "E", "w", "esc", "tab", "shift+tab", "n", "N", "f", "1", "?", "L", "F", "c",
 				}).Draw(t, "key")))
 			},
 		})
@@ -1352,9 +1387,21 @@ func checkWalkStep(t *rapid.T, m *Model, before rowID, msg tea.Msg) {
 	if m.lineOff < 0 || m.lineOff > hi || (m.lineOff > 0 && m.offset != m.cursor) {
 		t.Fatalf("%T %v: lineOff %d outside [0, %d] or offset %d != cursor %d", msg, msg, m.lineOff, hi, m.offset, m.cursor)
 	}
+	if m.offset > m.cursor && linePos.MatchString(m.statusText()) {
+		t.Fatalf("%T %v: status shows line position while cursor %d is above offset %d", msg, msg, m.cursor, m.offset)
+	}
 	after, _ := m.cursorID()
+	if len(m.rows) > 0 && m.onHeader() && m.offset > m.recordEnd(m.cursor) {
+		t.Fatalf("%T %v: header %d with its record ending at %d above viewport top %d", msg, msg, m.cursor, m.recordEnd(m.cursor), m.offset)
+	}
+	stayedIn := before.entry != nil && before.kind != rowHeader && before.kind != rowDivider && before.entry == m.insideEntry()
+	if m.insideEntry() != nil && !stayedIn && !steppedIn(msg) && !m.tall(m.cursor) {
+		t.Fatalf("%T %v: cursor rests inside a record it never entered (row kind %d)", msg, msg, m.rows[m.cursor].kind)
+	}
 	switch {
-	case m.follow && m.lineOff != hi:
+	// A header scrolled above the screen (its open record's body showing) has
+	// no screenful to keep.
+	case m.follow && m.offset == m.cursor && m.lineOff != hi:
 		t.Fatalf("%T %v: following at lineOff %d, want the last screenful %d", msg, msg, m.lineOff, hi)
 	case !m.follow && after != before && m.lineOff != 0 && !steppedUp(msg):
 		t.Fatalf("%T %v: moved to another row at lineOff %d, want its first line", msg, msg, m.lineOff)
@@ -1474,7 +1521,7 @@ func TestWrapScrolledTallRowKeepsItsColours(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			want := cells(tc.style)[0][0].fg
 			m := sizedModel(t, tallW, tallH, tc.rec)
-			send(m, keys("g", "e", "w")...)
+			send(m, keys("g", "enter", "w")...)
 			for range 10 {
 				if linePos.MatchString(screen(m)) {
 					break
@@ -1512,10 +1559,88 @@ func TestWrapScrolledTallRowKeepsItsColours(t *testing.T) {
 func TestWrapJumpOntoAnotherTallRowOpensAtItsFirstLine(t *testing.T) {
 	second := appBoot()
 	second.Message = "SECOND-HEAD " + strings.Repeat("y", 4000)
+	second.Data = json.RawMessage(`{"n":1}`)
 	m := tallModelThen(t, second)
-	send(m, append(slices.Repeat(keys("down"), 12), key("]"))...)
+	send(m, append(slices.Repeat(keys("down"), 12), key("tab"))...)
 	if r, _ := m.current(); r.kind != rowHeader || !shows(m, "SECOND-HEAD") {
-		t.Errorf("] from inside the blob landed on %+v without its first line:\n%s", r, screen(m))
+		t.Errorf("tab from inside the blob landed on %+v without its first line:\n%s", r, screen(m))
+	}
+}
+
+func TestWrapOpenRecordWithTallHeaderScrollsPastBody(t *testing.T) {
+	rec := appBoot()
+	rec.Message = "HEAD-START " + strings.Repeat("word ", 200) + "HEAD-END"
+	rec.Data = json.RawMessage(`{"a":1,"b":2}`)
+	recs := append([]record.Record{rec, stateTrace()}, numbered("after %02d", 1, 12)...)
+	for name, step := range map[string]tea.Msg{
+		"down":   key("down"),
+		"pgdown": key("pgdown"),
+		"wheel":  wheelDown,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := sizedModel(t, 40, 10, recs...)
+			send(m, keys("g", "enter", "w")...)
+			pastHeader := false
+			reachedNext := false
+			for range 200 {
+				send(m, step)
+				if m.offset > m.cursor {
+					pastHeader = true
+					if linePos.MatchString(m.statusText()) {
+						t.Fatalf("status %q shows line position with header off screen (cursor %d, offset %d)", m.statusText(), m.cursor, m.offset)
+					}
+				}
+				if cur, ok := m.current(); ok && cur.entry != m.entries[0] {
+					reachedNext = true
+					break
+				}
+			}
+			if !pastHeader {
+				t.Fatal("never scrolled past tall header into its body")
+			}
+			if !reachedNext {
+				t.Fatalf("wedged inside tall-header record (cursor %d, offset %d, lineOff %d)", m.cursor, m.offset, m.lineOff)
+			}
+		})
+	}
+	t.Run("wheel up onto tall header", func(t *testing.T) {
+		m := sizedModel(t, 40, 10, recs...)
+		send(m, keys("g", "enter", "w")...)
+		for m.offset == 0 {
+			send(m, key("down"))
+		}
+		if m.cursor != 0 || m.offset != 1 {
+			t.Fatalf("setup cursor=%d, offset=%d, want 0, 1", m.cursor, m.offset)
+		}
+		send(m, wheelUp)
+		if !shows(m, "HEAD-END") || shows(m, "HEAD-START") {
+			t.Fatalf("wheel up onto tall header did not land at its last screenful:\n%s", screen(m))
+		}
+	})
+}
+
+func TestUnwrappedFollowDoesNotParseHiddenPreviews(t *testing.T) {
+	recs := lo.Times(50, func(i int) record.Record {
+		r := network()
+		r.Seq = int64(i + 1)
+		return r
+	})
+	m := sizedModel(t, 120, 10, recs...)
+	if m.entries[0].Tree != nil || m.entries[0].previewDone {
+		t.Fatal("hidden entry was parsed and rendered during unwrapped follow")
+	}
+}
+
+func TestToggleAllCollapseUnderFollowAndWrapFillsBody(t *testing.T) {
+	recs := lo.Times(30, func(i int) record.Record {
+		r := network()
+		r.Seq = int64(i + 1)
+		return r
+	})
+	m := sizedModel(t, 120, 20, recs...)
+	send(m, keys("w", "E", "E")...)
+	if !m.follow || m.cursor != 29 || m.offset != 29-(m.bodyHeight()-1) {
+		t.Fatalf("follow=%v, cursor=%d, offset=%d; want true, 29, %d", m.follow, m.cursor, m.offset, 29-(m.bodyHeight()-1))
 	}
 }
 

@@ -147,6 +147,19 @@ type layerBadge struct {
 	color string
 }
 
+// nav is the cursor and viewport position; a copy restores it.
+type nav struct {
+	cursor, offset int
+	// lineOff is the first wrapped line shown of a cursor row taller than the
+	// body; it belongs to lineID and is 0 for any row that fits.
+	lineOff   int
+	lineID    rowID
+	fromBelow bool // the cursor stepped up onto its row this update
+	// stayIn is the record whose body rows the cursor may rest on this update:
+	// the one it was inside when the update began, or entered with Tab.
+	stayIn *Entry
+}
+
 // Model is the TUI state.
 type Model struct {
 	target string
@@ -164,13 +177,8 @@ type Model struct {
 	// pendingDivider is owed to rows ahead of the next visible record.
 	pendingDivider *Entry
 
-	cursor, offset int
-	// lineOff is the first wrapped line shown of a cursor row taller than the
-	// body; it belongs to lineID and is 0 for any row that fits.
-	lineOff    int
-	lineID     rowID
+	nav
 	cursorWrap wrapMemo
-	fromBelow  bool // the cursor stepped up onto its row this update
 	follow     bool
 	wrap       bool
 	showHelp   bool
@@ -240,6 +248,7 @@ func (m *Model) Init() tea.Cmd { return tea.RequestBackgroundColor }
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
+	m.stayIn = m.insideEntry()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -352,34 +361,45 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "q":
 		return tea.Quit
 	case "up", "k":
-		m.stepCursor(-1)
+		m.step(-1)
 	case "down", "j":
-		m.stepCursor(1)
-	case "pgup", "ctrl+b":
-		m.stepCursor(-max(m.bodyHeight()-1, 1))
-	case "pgdown", "ctrl+f":
-		m.stepCursor(max(m.bodyHeight()-1, 1))
-	case "ctrl+u":
-		m.stepCursor(-max(m.bodyHeight()/2, 1))
-	case "ctrl+d":
-		m.stepCursor(max(m.bodyHeight()/2, 1))
-	case "[", "K":
-		m.jumpRecord(-1)
-	case "]", "J":
-		m.jumpRecord(1)
+		m.step(1)
+	case "pgup":
+		m.page(-max(m.bodyHeight()-1, 1))
+	case "pgdown":
+		m.page(max(m.bodyHeight()-1, 1))
 	case "G", "end":
 		m.follow = true
 	case "g", "home":
 		m.cursor, m.offset, m.lineOff = 0, 0, 0
 		m.follow = false
 	case "enter", "space":
-		m.toggle()
+		if !m.onHeader() {
+			m.toggle()
+		} else if m.expandAll() {
+			m.reveal()
+		}
 	case "right", "l":
-		m.open()
+		switch {
+		case !m.onHeader():
+			if !m.open() {
+				m.descend()
+			}
+		case m.deepen():
+			m.reveal()
+		default:
+			m.descend()
+		}
 	case "left", "h":
-		m.closeOrParent()
-	case "e":
-		m.expandAll()
+		if m.onHeader() {
+			m.shallow()
+		} else {
+			m.closeOrParent()
+		}
+	case "tab":
+		m.jumpExpandable(1)
+	case "shift+tab":
+		m.jumpExpandable(-1)
 	case "E":
 		m.toggleAll()
 	case "w":
@@ -411,6 +431,9 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 			m.showHelp = false
 			return nil
 		}
+		if m.exitRecord() {
+			return nil
+		}
 		if m.query != "" && len(m.rows) > 0 {
 			m.follow = false
 		}
@@ -429,6 +452,26 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		m.follow = !m.replay
 	}
 	return nil
+}
+
+// step moves by one line: between records from a header, row by row inside
+// one.
+func (m *Model) step(dir int) {
+	if m.onHeader() {
+		m.stepRecord(dir)
+	} else {
+		m.stepCursor(dir)
+	}
+}
+
+// page moves by delta lines: the viewport from a header, the cursor inside a
+// record.
+func (m *Model) page(delta int) {
+	if m.onHeader() {
+		m.pageRecords(delta)
+	} else {
+		m.stepCursor(delta)
+	}
 }
 
 // stepCursor moves the cursor or its within-row line offset by delta wrapped
@@ -450,40 +493,42 @@ func (m *Model) stepCursor(delta int) {
 	}
 	if !m.wrap {
 		m.cursor += delta
-		return
-	}
-	dir, budget := 1, delta
-	if delta < 0 {
-		dir, budget = -1, -delta
-	}
-	for spent := 0; spent < budget; {
-		next := m.cursor + dir
-		if next < 0 || next >= len(m.rows) {
-			break
+	} else {
+		dir, budget := 1, delta
+		if delta < 0 {
+			dir, budget = -1, -delta
 		}
-		prev := m.cursor
-		m.cursor = next
-		w := len(m.wrappedLines(next))
-		if spent > 0 && spent+w > budget {
-			m.cursor = prev
-			break
+		for spent := 0; spent < budget; {
+			next := m.cursor + dir
+			if next < 0 || next >= len(m.rows) {
+				break
+			}
+			prev := m.cursor
+			m.cursor = next
+			w := len(m.wrappedLines(next))
+			if spent > 0 && spent+w > budget {
+				m.cursor = prev
+				break
+			}
+			m.fromBelow = dir < 0
+			spent += w
 		}
-		m.fromBelow = dir < 0
-		spent += w
+	}
+	if delta < 0 && m.cursor < m.offset && (m.cursor <= 0 || m.onHeader()) {
+		m.offset = max(m.cursor, 0)
 	}
 }
 
-func (m *Model) jumpRecord(dir int) {
-	if len(m.rows) == 0 {
-		return
-	}
-	m.follow = false
+// jumpRecord moves the cursor to the next record header in dir, reporting
+// whether one exists.
+func (m *Model) jumpRecord(dir int) bool {
 	for i := m.cursor + dir; i >= 0 && i < len(m.rows); i += dir {
 		if m.rows[i].kind == rowHeader {
-			m.cursor = i
-			return
+			m.cursor, m.follow = i, false
+			return true
 		}
 	}
+	return false
 }
 
 func (m *Model) jumpMatch(dir int) {
@@ -497,6 +542,7 @@ func (m *Model) jumpMatch(dir int) {
 		r := m.rows[i]
 		if r.entry.Divider == "" && strings.Contains(r.entry.search(), m.query) && r.kind == rowHeader {
 			m.cursor = i
+			m.reveal()
 			return
 		}
 	}
@@ -604,6 +650,7 @@ func (m *Model) wheel(b tea.MouseButton) {
 		m.offset = 0
 		return
 	}
+	prevOffset := m.offset
 	for n := range wheelStep {
 		next := m.offset + dir
 		if next < 0 || next >= len(m.rows) || (n > 0 && dir < 0 && m.tall(next)) {
@@ -618,6 +665,12 @@ func (m *Model) wheel(b tea.MouseButton) {
 	m.offset = clamp(m.offset, 0, m.fitting(len(m.rows)-1, -1, 0))
 	m.cursor = clamp(m.cursor, m.offset, m.fitting(m.offset, 1, len(m.rows)-1))
 	m.fromBelow = m.cursor < from
+	if dir < 0 && m.offset < prevOffset && m.offset == m.cursor && m.tall(m.cursor) {
+		m.lineOff = m.maxLineOffAt(m.cursor)
+	}
+	if m.tall(m.cursor) {
+		m.stayIn = m.rows[m.cursor].entry // read a tall row through
+	}
 }
 
 func (m *Model) current() (row, bool) {
@@ -655,17 +708,15 @@ func (m *Model) toggle() {
 	}
 }
 
-// open opens the row under the cursor, or steps into it when already open.
-func (m *Model) open() {
-	switch open := m.currentFold(); {
-	case open == nil:
-	case *open:
-		m.follow = false
-		m.cursor++
-	default:
-		*open = true
-		m.follow, m.dirty = false, true
+// open opens the closed row under the cursor; it reports whether it did.
+func (m *Model) open() bool {
+	open := m.currentFold()
+	if open == nil || *open {
+		return false
 	}
+	*open = true
+	m.follow, m.dirty = false, true
+	return true
 }
 
 // closeOrParent closes the open row under the cursor, else jumps to its
@@ -681,26 +732,27 @@ func (m *Model) closeOrParent() {
 	} else if r.parent > 0 {
 		m.follow = false
 		m.cursor -= r.parent
+		m.offset = min(m.offset, m.cursor)
 	}
 }
 
 // expandAll opens everything in the record under the cursor, or, when all
-// of it is already open, closes it back to its header.
-func (m *Model) expandAll() {
+// of it is already open, closes it back to its header; it reports whether it
+// opened.
+func (m *Model) expandAll() bool {
 	r, ok := m.current()
 	if !ok || r.entry.Divider != "" || !r.entry.openable() {
-		return
+		return false
 	}
 	e := r.entry
 	m.follow = false
 	m.dirty = true
 	if e.Open && e.fullyOpen() {
 		e.setOpenAll(false)
-		m.rebuild()
-		m.cursor = m.headerRow(e)
-		return
+		return false
 	}
 	e.setOpenAll(true)
+	return true
 }
 
 // toggleAll flips [Model.openAll] and opens or closes every record to match,
@@ -718,15 +770,6 @@ func (m *Model) toggleAll() {
 	if !m.follow {
 		m.offset = max(m.cursor-screenRow, 0)
 	}
-}
-
-func (m *Model) headerRow(e *Entry) int {
-	for i, r := range m.rows {
-		if r.entry == e && r.kind == rowHeader {
-			return i
-		}
-	}
-	return m.cursor
 }
 
 func (m *Model) addRecord(it vmservice.Item) {
@@ -908,14 +951,23 @@ func (m *Model) settle() {
 		m.rebuild()
 	}
 	if m.follow {
-		m.cursor = len(m.rows) - 1
+		m.cursor = m.lastHeader()
+		if last := len(m.rows) - 1; last > m.cursor && m.tall(last) {
+			m.cursor, m.stayIn = last, m.rows[last].entry // its last screenful
+		}
+		if len(m.rows) > 0 {
+			m.offset = m.fitting(len(m.rows)-1, -1, 0)
+		}
 	}
 	m.cursor = clamp(m.cursor, 0, max(len(m.rows)-1, 0))
-	m.settleLine()
+	m.snapToRecord()
 	h := m.bodyHeight()
-	if m.cursor < m.offset {
+	// From a header the viewport may scroll down through the record's own
+	// rows, leaving the header above the screen; any other row stays on it.
+	if m.cursor < m.offset && (!m.onHeader() || m.offset > m.recordEnd(m.cursor)) {
 		m.offset = m.cursor
 	}
+	m.settleLine()
 	if !m.wrap {
 		if m.cursor >= m.offset+h {
 			m.offset = m.cursor - h + 1
@@ -961,12 +1013,12 @@ func (m *Model) tall(i int) bool {
 	return m.wrap && len(m.wrappedLines(i)) > m.bodyHeight()
 }
 
-// maxLineOff is the last valid lineOff for the cursor row.
+// maxLineOff is the last valid lineOff for the cursor row while it is on screen.
 func (m *Model) maxLineOff() int {
-	if !m.wrap || m.cursor < 0 || m.cursor >= len(m.rows) {
+	if m.offset > m.cursor || m.cursor < 0 || m.cursor >= len(m.rows) {
 		return 0
 	}
-	return max(len(m.wrappedLines(m.cursor))-m.bodyHeight(), 0)
+	return m.maxLineOffAt(m.cursor)
 }
 
 // fitting walks from row from by step (-1 up, +1 down) to at most row bound
@@ -974,6 +1026,9 @@ func (m *Model) maxLineOff() int {
 // fit in the body; from alone always fits.
 func (m *Model) fitting(from, step, bound int) int {
 	h := m.bodyHeight()
+	if !m.wrap || m.width <= 0 {
+		return clamp(from+step*(h-1), min(from, bound), max(from, bound))
+	}
 	at, lines := from, len(m.wrappedLines(from))
 	for (bound-at)*step > 0 {
 		next := len(m.wrappedLines(at + step))
@@ -1220,7 +1275,7 @@ func (m *Model) View() tea.View {
 	return v
 }
 
-const helpLine = " j/k move · [/] record · Enter/l/h fold · e/E all · w wrap · y/Y copy · / filter · n/N match · L level · f/F layer · G follow · c clear · q quit"
+const helpLine = " ↑↓ move · →← level · Enter all · Tab next · Esc out · E every · w wrap · y copy · / filter · n/N match · L level · f layer · End follow · c clear · q quit"
 
 func (m *Model) wrappedLines(i int) []string {
 	s := m.renderRow(i)
