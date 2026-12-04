@@ -10,10 +10,13 @@ import (
 )
 
 // IsControl reports whether c must never reach a terminal raw: C0 (including
-// tab, LF, CR and ESC), DEL, C1, and the Unicode line and paragraph
-// separators.
+// tab, LF, CR and ESC), DEL, C1, the Unicode line and paragraph separators,
+// and the bidi formatting runes (embeddings, overrides, isolates and the
+// LRM/RLM/ALM marks) that can visually reorder a line (Trojan Source).
 func IsControl(c rune) bool {
-	return c < 0x20 || c == 0x7f || (c >= 0x80 && c < 0xa0) || c == '\u2028' || c == '\u2029'
+	return c < 0x20 || c == 0x7f || (c >= 0x80 && c < 0xa0) || c == '\u2028' || c == '\u2029' ||
+		c == '\u061c' || c == '\u200e' || c == '\u200f' ||
+		(c >= '\u202a' && c <= '\u202e') || (c >= '\u2066' && c <= '\u2069')
 }
 
 // Line makes one line of display text safe: a tab becomes a space, and every
