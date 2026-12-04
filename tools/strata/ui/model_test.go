@@ -1537,8 +1537,8 @@ func TestWrapScrolledTallRowKeepsItsColours(t *testing.T) {
 		rec   record.Record
 		style string
 	}{
-		"string": {withData, newTheme(true).str.Render("Q")},
-		"error":  {withError, newTheme(true).err.Render("Q")},
+		"string": {withData, neutralTheme.str.Render("Q")},
+		"error":  {withError, neutralTheme.err.Render("Q")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			want := cells(tc.style)[0][0].fg
@@ -1682,8 +1682,36 @@ func TestToggleAllDoesNotParseFilteredOutRecords(t *testing.T) {
 	}
 }
 
+func TestToggleAllCollapseDoesNotParseFilteredOutRecords(t *testing.T) {
+	hidden := stateTrace()
+	hidden.Stack = "#0 main (app.dart:1)\n#1 run (app.dart:2)"
+	m := newModel(t, hidden, network())
+	send(m, keys("L", "L", "E")...) // ≥info hides stateTrace
+	send(m, RecordMsg(vmservice.Item{Rec: hidden}, 0))
+	send(m, key("E"))
+	if m.openAll {
+		t.Fatal("second E did not collapse")
+	}
+	for _, i := range []int{0, 2} {
+		if e := m.entries[i]; e.Tree != nil || e.stack != nil {
+			t.Fatalf("collapse parsed filtered-out entry %d: Tree=%v stack=%v", i, e.Tree != nil, e.stack != nil)
+		}
+	}
+}
+
 // controlRune is the test's own oracle for terminal-unsafe runes, independent
 // of termsafe.IsControl: C0, DEL, C1 and the U+2028/U+2029 line breaks.
 func controlRune(r rune) bool {
 	return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == '\u2028' || r == '\u2029'
+}
+
+func TestHelpBarListsEveryBoundKey(t *testing.T) {
+	t.Parallel()
+	m := sizedModel(t, 250, 20, appBoot())
+	send(m, key("?"))
+	for _, s := range []string{"Tab/S-Tab next", "PgUp/PgDn page", "y/Y copy", "f/F layer", "End follow", "Home top", "? help"} {
+		if !shows(m, s) {
+			t.Errorf("help bar lacks %q:\n%s", s, screen(m))
+		}
+	}
 }

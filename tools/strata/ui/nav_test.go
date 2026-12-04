@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/samber/lo"
+
 	"github.com/esenmx/stratalog/tools/strata/record"
 	"github.com/esenmx/stratalog/tools/strata/vmservice"
 )
@@ -17,10 +19,7 @@ func keyed(seq int64, n int) record.Record {
 	r := network()
 	r.Seq = seq
 	r.Message = fmt.Sprintf("rec %d", seq)
-	parts := make([]string, n)
-	for i := range parts {
-		parts[i] = fmt.Sprintf(`"k%02d":{"v":%d}`, i, i)
-	}
+	parts := lo.Times(n, func(i int) string { return fmt.Sprintf(`"k%02d":{"v":%d}`, i, i) })
 	r.Data = json.RawMessage("{" + strings.Join(parts, ",") + "}")
 	return r
 }
@@ -113,6 +112,40 @@ func TestDownScrollsThroughATallRecordBeforeMovingOn(t *testing.T) {
 	}
 }
 
+func TestPageUpFromInsideARecordShowsAllOfThePreviousRecord(t *testing.T) {
+	for _, wrap := range []bool{false, true} {
+		m := sizedModel(t, 120, 10, keyed(1, 20), keyed(2, 20))
+		if wrap {
+			send(m, key("w"))
+		}
+		send(m, key("E"), key("g"))
+		for range 100 {
+			if send(m, key("j")); m.onHeader() && header(t, m) == "rec 2" {
+				break
+			}
+		}
+		if header(t, m) != "rec 2" {
+			t.Fatal("j never reached rec 2")
+		}
+		stepInside(t, m)
+		seen := map[string]bool{}
+		for range 20 {
+			send(m, key("pgup"))
+			s := screen(m)
+			for i := range 20 {
+				if k := fmt.Sprintf("k%02d", i); strings.Contains(s, k) {
+					seen[k] = true
+				}
+			}
+		}
+		for i := range 20 {
+			if k := fmt.Sprintf("k%02d", i); !seen[k] {
+				t.Errorf("wrap=%v: PgUp from inside rec 2 never showed rec 1's %s", wrap, k)
+			}
+		}
+	}
+}
+
 func TestPagingFromAHeaderLandsOnHeaders(t *testing.T) {
 	recs := make([]record.Record, 12)
 	for i := range recs {
@@ -154,6 +187,33 @@ func TestRightAtFullDepthStepsInsideAndEscReturns(t *testing.T) {
 	send(m, key("esc"))
 	if header(t, m) != "rec 1" {
 		t.Error("esc did not return to the record header")
+	}
+}
+
+func TestHeaderFoldKeysStepRaggedLevels(t *testing.T) {
+	rec := network()
+	rec.Data = json.RawMessage(`{"a":{"x":{"y":1}},"b":{"z":2}}`)
+	m := newModel(t, rec)
+	open := func() string {
+		var names []string
+		for _, r := range m.rows {
+			if r.node != nil && r.node.Open {
+				names = append(names, r.node.Key)
+			}
+		}
+		return strings.Join(names, ",")
+	}
+	send(m, keys("right", "tab", "enter", "esc")...) // a open, its x closed one level below b
+	if got := open(); got != "a" {
+		t.Fatalf("setup: open %q, want a", got)
+	}
+	send(m, key("right"))
+	if got := open(); got != "a,b" {
+		t.Errorf("→ opened %q, want the shallowest closed level: a,b", got)
+	}
+	send(m, key("right"), key("left"))
+	if got := open(); got != "a,b" {
+		t.Errorf("← left %q open, want only the deepest open level closed: a,b", got)
 	}
 }
 
@@ -254,5 +314,27 @@ func TestReturningToHeaderFromScrolledBodyBringsHeaderIntoView(t *testing.T) {
 				t.Fatalf("%s from scrolled body left cursor=%d, offset=%d:\n%s", k, m.cursor, m.offset, screen(m))
 			}
 		})
+	}
+}
+
+func TestFilteringKeepsAScrolledRecordBodyInPlace(t *testing.T) {
+	recs := append(numbered("filler %02d", 0, 10), keyed(99, 20))
+	m := sizedModel(t, 120, 8, recs...)
+	send(m, keys("g", "j", "j", "j", "j", "j", "j", "j", "j", "j", "j", "enter")...)
+	for range 12 {
+		send(m, key("j"))
+	}
+	if header(t, m) != "rec 99" || m.cursor >= m.offset {
+		t.Fatalf("setup: cursor=%d offset=%d, want rec 99's header above the screen", m.cursor, m.offset)
+	}
+	before := screen(m)
+	send(m, key("/"))
+	send(m, typed("rec 99")...)
+	send(m, key("enter"))
+	after := screen(m)
+	for _, k := range []string{"k05", "k06", "k07", "k08"} {
+		if strings.Contains(before, k) && !strings.Contains(after, k) {
+			t.Fatalf("filtering moved %s off the screen:\nbefore:\n%s\nafter:\n%s", k, before, after)
+		}
 	}
 }

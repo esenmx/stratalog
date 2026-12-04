@@ -229,7 +229,7 @@ func NewWithOptions(opts Options) *Model {
 	return &Model{
 		target:      opts.Target,
 		replay:      opts.Replay,
-		th:          newTheme(true),
+		th:          neutralTheme,
 		entryIdx:    map[*Entry]int{},
 		follow:      !opts.Replay,
 		filter:      in,
@@ -471,7 +471,14 @@ func (m *Model) page(delta int) {
 	if m.onHeader() {
 		m.pageRecords(delta)
 	} else {
+		// Paging out of the record must stop on its header: a cursor left in
+		// the previous record's body would snap to that header and skip it.
+		h := m.headerOf(m.cursor)
 		m.stepCursor(delta)
+		if m.cursor < h {
+			m.cursor, m.lineOff = h, 0
+			m.offset = min(m.offset, h)
+		}
 	}
 }
 
@@ -915,7 +922,12 @@ func (m *Model) rebuild() {
 	m.dirty = false
 
 	if at != nil && len(m.rows) > 0 {
+		prev := m.cursor
 		m.cursor = m.relocateAnchor(*at)
+		// A header scrolled above the screen keeps its body rows in view.
+		if m.offset > prev {
+			m.offset = max(m.offset+m.cursor-prev, m.cursor)
+		}
 	} else {
 		m.lost = at
 	}
@@ -1276,7 +1288,7 @@ func (m *Model) View() tea.View {
 		b.WriteString(m.truncate(dimStyle.Render(helpLine)))
 		b.WriteByte('\n')
 	}
-	b.WriteString(statusStyle.Render(m.padWidth(m.truncate(m.statusText()))))
+	b.WriteString(statusStyle.Width(m.width).Render(m.truncate(m.statusText())))
 
 	v := tea.NewView(b.String())
 	v.AltScreen = true
@@ -1284,7 +1296,7 @@ func (m *Model) View() tea.View {
 	return v
 }
 
-const helpLine = " ↑↓ move · →← level · Enter all · Tab next · Esc out · E every · w wrap · y copy · / filter · n/N match · L level · f layer · End follow · c clear · q quit"
+const helpLine = " ↑↓ move · →← level · Enter all · Tab/S-Tab next · PgUp/PgDn page · Esc out · / filter · n/N match · f/F layer · L level · End follow · Home top · E every · w wrap · y/Y copy · c clear · ? help · q quit"
 
 func (m *Model) wrappedLines(i int) []string {
 	s := m.renderRow(i)
@@ -1346,17 +1358,6 @@ func (m *Model) truncate(s string) string {
 		return s
 	}
 	return ansi.Truncate(s, m.width, "…")
-}
-
-func (m *Model) padWidth(s string) string {
-	if m.width <= 0 {
-		return s
-	}
-	w := ansi.StringWidth(s)
-	if w >= m.width {
-		return s
-	}
-	return s + strings.Repeat(" ", m.width-w)
 }
 
 func (m *Model) emptyText() string {

@@ -245,7 +245,7 @@ func (m *Model) deepen() bool {
 		e.Open = e.openable()
 		opened = e.Open
 	} else {
-		frontier := m.foldRows(e, func(n *tree.Node) bool { return !n.Open }, func(a, b int) bool { return a < b })
+		frontier := m.foldRows(e, false)
 		for _, n := range frontier {
 			n.Open = true
 		}
@@ -265,7 +265,7 @@ func (m *Model) shallow() {
 		return
 	}
 	e := r.entry
-	deepest := m.foldRows(e, func(n *tree.Node) bool { return n.Open }, func(a, b int) bool { return a > b })
+	deepest := m.foldRows(e, true)
 	if len(deepest) == 0 {
 		e.setOpenAll(false)
 	}
@@ -275,9 +275,9 @@ func (m *Model) shallow() {
 	m.follow, m.dirty = false, true // after foldRows, whose rebuild clears dirty
 }
 
-// foldRows returns the foldable nodes on e's visible rows matching want, at
-// the depth that wins under better (shallowest or deepest).
-func (m *Model) foldRows(e *Entry, want func(*tree.Node) bool, better func(a, b int) bool) []*tree.Node {
+// foldRows returns the foldable nodes on e's visible rows whose Open equals
+// open, at the deepest such depth when open, the shallowest when closed.
+func (m *Model) foldRows(e *Entry, open bool) []*tree.Node {
 	if m.dirty {
 		m.rebuild()
 	}
@@ -285,11 +285,11 @@ func (m *Model) foldRows(e *Entry, want func(*tree.Node) bool, better func(a, b 
 	depth := 0
 	for i := m.cursor + 1; i < len(m.rows) && m.rows[i].entry == e; i++ {
 		r := m.rows[i]
-		if r.kind != rowNode && r.kind != rowStackLabel || !r.node.Foldable() || !want(r.node) {
+		if r.kind == rowHeader || r.fold() == nil || r.node.Open != open {
 			continue
 		}
 		switch {
-		case len(out) == 0 || better(r.depth, depth):
+		case len(out) == 0 || (open && r.depth > depth) || (!open && r.depth < depth):
 			out, depth = []*tree.Node{r.node}, r.depth
 		case r.depth == depth:
 			out = append(out, r.node)
@@ -301,13 +301,7 @@ func (m *Model) foldRows(e *Entry, want func(*tree.Node) bool, better func(a, b 
 // expandable reports whether row i opens and closes: an openable record
 // header, or a foldable node (object, array, multi-line string, stack).
 func (m *Model) expandable(i int) bool {
-	switch r := m.rows[i]; r.kind {
-	case rowHeader:
-		return r.entry.openable()
-	case rowNode, rowStackLabel:
-		return r.node.Foldable()
-	}
-	return false
+	return m.rows[i].fold() != nil
 }
 
 // jumpExpandable moves the cursor to the next (dir 1) or previous (-1)
