@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,17 +43,40 @@ var latte = palette{
 	Success:    "#187f00", // green, darkened from #40a02b
 }
 
+// neutral is the start palette, used until the terminal reports its
+// background (bubbletea has no timeout or COLORFGBG fallback, so a terminal
+// that ignores OSC 11 keeps it). Latte accents moved in OKLCH lightness, hue
+// kept, to maximise the worst WCAG contrast over the dark and light
+// backgrounds in theme_test.go together; each clears 3.0 on all of them.
+var neutral = palette{
+	Key:        "#3075fe", // blue
+	String:     "#2d8f13", // green
+	Literal:    "#9856fd", // mauve
+	Error:      "#e2414f", // maroon
+	Cursor:     "#d65306", // peach
+	Critical:   "#c352a6", // pink
+	ErrorLevel: "#ea334c", // red
+	Warning:    "#d65306", // peach
+	Success:    "#2d8f13", // green
+}
+
 // theme is the styles built from a [palette].
 type theme struct {
 	key, str, literal, err, cursor         lipgloss.Style
 	critical, errorLevel, warning, success lipgloss.Style
 }
 
+// neutralTheme is the model's theme until the terminal reports its background.
+var neutralTheme = paletteTheme(neutral)
+
 func newTheme(dark bool) theme {
-	p := latte
 	if dark {
-		p = mocha
+		return paletteTheme(mocha)
 	}
+	return paletteTheme(latte)
+}
+
+func paletteTheme(p palette) theme {
 	fg := func(hex string) lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(hex)) }
 	return theme{
 		key:        fg(p.Key),
@@ -106,22 +130,29 @@ var layerBadges = map[string]string{
 	"platform":  "#bac2de", // subtext1
 }
 
-var (
-	badgeBase        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(badgeText))
-	layerBadgeStyles = func() map[string]lipgloss.Style {
-		out := make(map[string]lipgloss.Style, len(layerBadges))
-		for k, bg := range layerBadges {
-			out[k] = badgeBase.Background(lipgloss.Color(bg))
-		}
-		return out
-	}()
-)
+var badgeBase = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(badgeText))
+
+// stockAccents are the built-in layers' stratalog default colors, current
+// then pre-Catppuccin (4982ef3), so apps on either keep the Mocha badge.
+var stockAccents = map[string][]string{
+	"app":       {"#0087ff", "#0087af"},
+	"state":     {"#5f87d7", "#0087ff"},
+	"route":     {"#008787"},
+	"ui":        {"#875fff", "#d700ff"},
+	"network":   {"#0087af", "#875fff"},
+	"storage":   {"#878700"},
+	"auth":      {"#5f8700", "#d75faf"},
+	"analytics": {"#0087d7", "#d700d7"},
+	"platform":  {"#8a8a8a"},
+}
 
 // badgeStyle is the layer badge for layer with record color hex: the
-// built-in layer's Mocha color by name, else [pastel] of the record color.
+// built-in layer's Mocha color while hex is empty or a stock accent, else
+// [pastel] of the record color — stratalog's LogPalette.badgeFor rule.
 func badgeStyle(layer, hex string) lipgloss.Style {
-	if s, ok := layerBadgeStyles[strings.ToLower(layer)]; ok {
-		return s
+	key := strings.ToLower(layer)
+	if bg, ok := layerBadges[key]; ok && (hex == "" || slices.Contains(stockAccents[key], strings.ToLower(hex))) {
+		return badgeBase.Background(lipgloss.Color(bg))
 	}
 	return badgeBase.Background(lipgloss.Color(pastel(hex)))
 }

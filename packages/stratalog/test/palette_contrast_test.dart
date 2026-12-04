@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
 import 'package:stratalog/stratalog.dart';
@@ -86,31 +89,21 @@ void main() {
           .equals(const IndexedColor(151)); // #008700 lifted, not the default
     });
 
-    // Shared with strata's ui/theme_test.go: both lift the same colors to
-    // the same pastels.
+    // tools/strata/testdata/badge_lift.json is shared with strata's
+    // ui/theme_test.go: both lift the same colors to the same pastels.
     test('lift matches strata pastel', () {
+      final fixture = (jsonDecode(
+        File('../../tools/strata/testdata/badge_lift.json').readAsStringSync(),
+      ) as Map<String, Object?>).cast<String, String>();
       check({
-        for (final hex in [
-          0x0087ff,
-          0x000000,
-          0x808080,
-          0xd700ff,
-          0x008700,
-          0x878700,
-          0xffffff,
-        ])
-          LogPalette.hex(RgbColor.hex(hex)): LogPalette.hex(
-            LogPalette.badgeFor('Custom', RgbColor.hex(hex)),
+        for (final hex in fixture.keys)
+          hex: LogPalette.hex(
+            LogPalette.badgeFor(
+              'Custom',
+              RgbColor.hex(int.parse(hex.substring(1), radix: 16)),
+            ),
           ),
-      }).deepEquals({
-        '#0087ff': '#afd7ff',
-        '#000000': '#afafaf',
-        '#808080': '#d7d7d7',
-        '#d700ff': '#ffafff',
-        '#008700': '#afd7af',
-        '#878700': '#d7d7af',
-        '#ffffff': '#ffffff',
-      });
+      }).deepEquals(fixture);
     });
   });
 

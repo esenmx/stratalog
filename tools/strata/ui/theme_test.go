@@ -1,22 +1,28 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"pgregory.net/rapid"
 )
 
-// WCAG 2.x thresholds: AA body text, AAA for badge text.
+// WCAG 2.x thresholds: AA body text, AAA for badge text. The start palette
+// must read on either background, where 4.5 is out of reach (the best single
+// colour over black and white is 4.58); it gets the AA large-text floor.
 const (
-	minTextContrast  = 4.5
-	minBadgeContrast = 7.0
+	minTextContrast    = 4.5
+	minNeutralContrast = 3.0
+	minBadgeContrast   = 7.0
 )
 
 var (
@@ -38,17 +44,20 @@ func TestPaletteTextMeetsWCAGAAOnItsBackgrounds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		p   palette
 		bgs map[string]string
+		min float64
 	}{
-		"mocha on dark":  {mocha, darkBackgrounds},
-		"latte on light": {latte, lightBackgrounds},
+		"mocha on dark":    {mocha, darkBackgrounds, minTextContrast},
+		"latte on light":   {latte, lightBackgrounds, minTextContrast},
+		"neutral on dark":  {neutral, darkBackgrounds, minNeutralContrast},
+		"neutral on light": {neutral, lightBackgrounds, minNeutralContrast},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := reflect.ValueOf(tc.p)
 			for i := range v.NumField() {
 				role, fg := v.Type().Field(i).Name, v.Field(i).String()
 				for bgName, bg := range tc.bgs {
-					if r := contrastRatio(fg, bg); r < minTextContrast {
-						t.Errorf("%s %s on %s %s: %.2f, want >= %.1f", role, fg, bgName, bg, r, minTextContrast)
+					if r := contrastRatio(fg, bg); r < tc.min {
+						t.Errorf("%s %s on %s %s: %.2f, want >= %.1f", role, fg, bgName, bg, r, tc.min)
 					}
 				}
 			}
@@ -77,22 +86,49 @@ func TestPastelBadgeMeetsWCAGAAAForAnyColor(t *testing.T) {
 	})
 }
 
-// Shared with stratalog's palette_contrast_test.dart: both lift the same
-// colors to the same pastels.
+// testdata/badge_lift.json is shared with stratalog's
+// palette_contrast_test.dart: both lift the same colors to the same pastels.
 func TestPastelMatchesStratalogBadgeFor(t *testing.T) {
-	for in, want := range map[string]string{
-		"#0087ff": "#afd7ff",
-		"#000000": "#afafaf",
-		"#808080": "#d7d7d7",
-		"#d700ff": "#ffafff",
-		"#008700": "#afd7af",
-		"#878700": "#d7d7af",
-		"#ffffff": "#ffffff",
-		"bogus":   badgeFallback,
-		"":        badgeFallback,
-	} {
+	b, err := os.ReadFile("../testdata/badge_lift.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{}
+	if err := json.Unmarshal(b, &cases); err != nil {
+		t.Fatal(err)
+	}
+	cases["bogus"] = badgeFallback
+	cases[""] = badgeFallback
+	for in, want := range cases {
 		if got := pastel(in); got != want {
 			t.Errorf("pastel(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// Mirrors stratalog's LogPalette.badgeFor: a built-in layer keeps its Mocha
+// badge only while painted a stock accent (palette_contrast_test.dart).
+func TestBadgeStyleHonoursRecolouredBuiltInLayer(t *testing.T) {
+	for name, tc := range map[string]struct{ layer, hex, want string }{
+		"recoloured built-in lifts":   {"Network", "#008700", "#afd7af"},
+		"current default keeps Mocha": {"Network", "#0087af", layerBadges["network"]},
+		"pre-ad49d95 default":         {"Network", "#875fff", layerBadges["network"]},
+		"hex and name case-blind":     {"network", "#875FFF", layerBadges["network"]},
+		"no colour keeps Mocha":       {"Network", "", layerBadges["network"]},
+		"old App default":             {"App", "#0087af", layerBadges["app"]},
+		"another layer's default":     {"App", "#875fff", "#d7afff"},
+		"custom layer lifts":          {"Payments", "#008700", "#afd7af"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := badgeStyle(tc.layer, tc.hex).GetBackground()
+			if !reflect.DeepEqual(got, lipgloss.Color(tc.want)) {
+				t.Errorf("badgeStyle(%q, %q) background = %v, want %s", tc.layer, tc.hex, got, tc.want)
+			}
+		})
+	}
+	for layer := range layerBadges {
+		if len(stockAccents[layer]) == 0 {
+			t.Errorf("built-in layer %q has no stock accents", layer)
 		}
 	}
 }
@@ -115,24 +151,84 @@ func TestBadgeAlwaysSetsTextAndBackground(t *testing.T) {
 	}
 }
 
+func TestStartThemeIsNeutralUntilBackgroundReply(t *testing.T) {
+	for _, hex := range []string{mocha.Key, latte.Key, mocha.Warning, latte.Warning} {
+		if hex == neutral.Key || hex == neutral.Warning {
+			t.Fatalf("neutral shares %s with a background palette; assertions below would be vacuous", hex)
+		}
+	}
+	rec := network()
+	rec.Severity, rec.Level = 400, "warning"
+	m := newModel(t, rec)
+	send(m, key("enter"))
+	view := m.View().Content
+	if !strings.Contains(view, sgrFG(neutral.Key)) {
+		t.Errorf("before any background reply: view lacks neutral key %s", neutral.Key)
+	}
+	if !strings.Contains(view, sgrFG(neutral.Warning)+"[warning]") {
+		t.Errorf("before any background reply: [warning] not in neutral warning %s:\n%q", neutral.Warning, view)
+	}
+	if strings.Contains(view, sgrFG(mocha.Key)) {
+		t.Errorf("before any background reply: view renders Mocha key %s", mocha.Key)
+	}
+
+	send(m, tea.BackgroundColorMsg{Color: ansi.XParseColor("#1e1e2e")})
+	view = m.View().Content
+	if !strings.Contains(view, sgrFG(mocha.Key)) {
+		t.Errorf("dark background: view lacks Mocha key %s", mocha.Key)
+	}
+	if strings.Contains(view, sgrFG(neutral.Key)) {
+		t.Errorf("dark background still renders neutral key %s", neutral.Key)
+	}
+}
+
 func TestBackgroundReplySwitchesTheme(t *testing.T) {
 	rec := network()
 	rec.Severity, rec.Level = 400, "warning"
 	m := newModel(t, rec)
 	send(m, key("enter"))
-	if !strings.Contains(m.View().Content, sgrFG(mocha.Key)) {
-		t.Fatalf("dark default lacks Mocha key color")
-	}
 
 	send(m, tea.BackgroundColorMsg{Color: ansi.XParseColor("#eff1f5")})
 	view := m.View().Content
-	for role, hex := range map[string]string{"key": latte.Key, "warning": latte.Warning} {
-		if !strings.Contains(view, sgrFG(hex)) {
-			t.Errorf("light background: view lacks Latte %s %s", role, hex)
-		}
+	if !strings.Contains(view, sgrFG(latte.Key)) {
+		t.Errorf("light background: view lacks Latte key %s", latte.Key)
 	}
-	if strings.Contains(view, sgrFG(mocha.Key)) {
-		t.Errorf("light background still renders Mocha key")
+	// Adjacent to the token: Warning shares its hex with the always-visible Cursor.
+	if !strings.Contains(view, sgrFG(latte.Warning)+"[warning]") {
+		t.Errorf("light background: [warning] not in Latte warning %s:\n%q", latte.Warning, view)
+	}
+	if strings.Contains(view, sgrFG(neutral.Key)) {
+		t.Errorf("light background still renders neutral key")
+	}
+}
+
+func TestLevelStyleFollowsSeverityThresholds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dark bool
+		p    palette
+	}{"mocha": {true, mocha}, "latte": {false, latte}} {
+		th := newTheme(tc.dark)
+		for _, c := range []struct {
+			severity int
+			want     string // "" means default foreground
+		}{
+			{200, ""}, {300, ""}, {309, ""}, {310, tc.p.Success}, {311, ""}, {399, ""},
+			{400, tc.p.Warning}, {499, tc.p.Warning},
+			{500, tc.p.ErrorLevel},
+			{501, tc.p.Critical}, {600, tc.p.Critical}, {1000, tc.p.Critical},
+		} {
+			style, ok := th.level(c.severity)
+			if ok != (c.want != "") {
+				t.Errorf("%s level(%d) ok = %v, want %v", name, c.severity, ok, c.want != "")
+				continue
+			}
+			if !ok {
+				continue
+			}
+			if got, want := style.GetForeground(), lipgloss.Color(c.want); got != want {
+				t.Errorf("%s level(%d) fg = %v, want %s", name, c.severity, got, c.want)
+			}
+		}
 	}
 }
 
