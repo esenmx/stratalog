@@ -151,6 +151,8 @@ type fakeOpts struct {
 	sameTick  bool // stamp all records with the exact same timestamp
 	abrupt    bool // close right after the history reply (TCP reset)
 	hang      bool // never reply to the history call
+	// asked receives each history call's isolate ID; it needs room for every call.
+	asked chan<- string
 }
 
 // fakeVM serves VM service JSON-RPC deterministically without time.Sleep.
@@ -245,6 +247,9 @@ func fakeVM(t *testing.T, o fakeOpts) string {
 				reply(map[string]any{"id": iso.id, "name": iso.name, "extensionRPCs": []string{HistoryExtension}})
 			case HistoryExtension:
 				iso := byID[req.Params.IsolateID]
+				if o.asked != nil {
+					o.asked <- iso.id
+				}
 				for _, rec := range iso.live {
 					event(iso, rec)
 				}
@@ -572,6 +577,42 @@ func TestSnapshotReportsIsolatesWhoseHistoryFailed(t *testing.T) {
 	}
 	if want := []string{"m1"}; !slices.Equal(got, want) {
 		t.Errorf("Snapshot items = %q, want the reachable isolate's %q", got, want)
+	}
+}
+
+func TestSnapshotFetchesIsolateHistoriesConcurrently(t *testing.T) {
+	defer func(d time.Duration) { historyTimeout = d }(historyTimeout)
+	historyTimeout = time.Minute
+
+	asked := make(chan string, 2)
+	url := fakeVM(t, fakeOpts{
+		isolates: []fakeIsolate{
+			{id: "isolates/1", name: "main", hang: true},
+			{id: "isolates/2", name: "drift", hang: true},
+		},
+		asked: asked,
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = Snapshot(ctx, c)
+	}()
+	defer func() { cancel(); <-done }()
+	// Both isolates hang far past ctx, so a sequential fan-out never asks the second.
+	for range 2 {
+		select {
+		case <-asked:
+		case <-ctx.Done():
+			t.Fatal("Snapshot asked one isolate's history at a time, want every fetch in flight together")
+		}
 	}
 }
 

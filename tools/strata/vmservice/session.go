@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/lo"
+
 	"github.com/esenmx/stratalog/tools/strata/record"
 )
 
@@ -180,41 +182,32 @@ func Snapshot(ctx context.Context, c *Client) ([]Item, error) {
 	d := NewDedup()
 	d.ObserveVM(vm)
 
+	withHist := lo.Filter(vm.Isolates, func(iso IsolateInfo, _ int) bool { return iso.HasHistory })
 	type batch struct {
-		iso  IsolateInfo
 		recs []record.Record
 		err  error
 	}
+	batches := make([]batch, len(withHist))
 	var wg sync.WaitGroup
-	ch := make(chan batch, len(vm.Isolates))
-	var order []string
-	for _, iso := range vm.Isolates {
-		if !iso.HasHistory {
-			continue
-		}
-		order = append(order, iso.ID)
-		wg.Add(1)
-		go func(iso IsolateInfo) {
-			defer wg.Done()
+	for i, iso := range withHist {
+		wg.Go(func() {
 			fctx, cancel := context.WithTimeout(ctx, historyTimeout)
 			defer cancel()
-			recs, err := c.History(fctx, iso.ID, iso.Name)
-			ch <- batch{iso: iso, recs: recs, err: err}
-		}(iso)
+			batches[i].recs, batches[i].err = c.History(fctx, iso.ID, iso.Name)
+		})
 	}
 	wg.Wait()
-	close(ch)
 
 	byIso := map[string][]record.Record{}
 	errs := slices.Clone(vm.skipped)
-	for b := range ch {
-		if b.err != nil {
-			errs = append(errs, fmt.Errorf("isolate %s (%s) history: %w", b.iso.Name, b.iso.ID, b.err))
-			continue
+	for i, iso := range withHist {
+		if b := batches[i]; b.err != nil {
+			errs = append(errs, fmt.Errorf("isolate %s (%s) history: %w", iso.Name, iso.ID, b.err))
+		} else {
+			byIso[iso.ID] = b.recs
 		}
-		byIso[b.iso.ID] = b.recs
 	}
-	merged := mergeIsolateSlices(order, byIso)
+	merged := mergeIsolateSlices(lo.Map(withHist, func(iso IsolateInfo, _ int) string { return iso.ID }), byIso)
 	out := make([]Item, 0, len(merged))
 	for _, r := range merged {
 		if keep, restarted := d.History(r); keep {
@@ -228,6 +221,9 @@ type histResult struct {
 	isoID   string
 	initial bool
 	recs    []record.Record
+	// liveBefore is how many live records preceded the reply on the wire;
+	// the result applies only once Stream has consumed that many.
+	liveBefore int64
 }
 
 // ErrDisconnected reports a connection that dropped after [Stream] had
@@ -244,6 +240,9 @@ var ErrDisconnected = errors.New("vmservice: target disconnected")
 // records. If a new isolate appears later on the live stream, only that
 // isolate's live records are held while its history is queried — already-synced
 // isolates keep streaming without interruption.
+//
+// Stream must be the only reader of c's [Client.Records]: it counts them to
+// place history replies in wire order.
 func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 	if err := c.Listen(ctx); err != nil {
 		return err
@@ -282,9 +281,9 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		go func() {
 			fctx, cancel := context.WithTimeout(ctx, historyTimeout)
 			defer cancel()
-			recs, _ := c.History(fctx, isoID, isoName)
+			recs, liveBefore, _ := c.history(fctx, isoID, isoName)
 			select {
-			case results <- histResult{isoID: isoID, initial: initial, recs: recs}:
+			case results <- histResult{isoID: isoID, initial: initial, recs: recs, liveBefore: liveBefore}:
 			case <-stop:
 			}
 		}()
@@ -358,7 +357,39 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		}
 	}
 
+	apply := func(res histResult) {
+		inflight--
+		delete(pendingIso, res.isoID)
+		if res.initial {
+			initInflight--
+			initHist[res.isoID] = res.recs
+			if initInflight == 0 {
+				flushInitial()
+			}
+		} else if initInflight > 0 {
+			// Late isolate finished before initial batch; fold into initial flush.
+			initOrder = append(initOrder, res.isoID)
+			initHist[res.isoID] = res.recs
+		} else {
+			flushIsolate(res.isoID, res.recs)
+		}
+	}
+
+	// A history reply can reach us before the live records that preceded it
+	// on the wire, which still sit in the client's queue; parked holds it
+	// until they are consumed, or the queue closes and none can come.
 	records := c.Records()
+	var consumed int64
+	var parked []histResult
+	release := func() {
+		parked = slices.DeleteFunc(parked, func(res histResult) bool {
+			if records != nil && res.liveBefore > consumed {
+				return false
+			}
+			apply(res)
+			return true
+		})
+	}
 	for {
 		if records == nil && inflight == 0 {
 			if len(initHist) > 0 {
@@ -375,8 +406,10 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		case r, ok := <-records:
 			if !ok {
 				records = nil
+				release()
 				continue
 			}
+			consumed++
 			r = stamp(r)
 			if !fetched[r.IsolateID] {
 				fetch(r.IsolateID, r.IsolateName, false)
@@ -386,22 +419,10 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 			} else {
 				emitRecord(r, false)
 			}
+			release()
 		case res := <-results:
-			inflight--
-			delete(pendingIso, res.isoID)
-			if res.initial {
-				initInflight--
-				initHist[res.isoID] = res.recs
-				if initInflight == 0 {
-					flushInitial()
-				}
-			} else if initInflight > 0 {
-				// Late isolate finished before initial batch; fold into initial flush.
-				initOrder = append(initOrder, res.isoID)
-				initHist[res.isoID] = res.recs
-			} else {
-				flushIsolate(res.isoID, res.recs)
-			}
+			parked = append(parked, res)
+			release()
 		}
 	}
 }

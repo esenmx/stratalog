@@ -67,6 +67,10 @@ type Client struct {
 type response struct {
 	Result json.RawMessage `json:"result"`
 	Error  *rpcError       `json:"error"`
+
+	// liveBefore counts the live records the reader passed on before this
+	// reply: the reply's place in wire order relative to [Client.Records].
+	liveBefore int64
 }
 
 type rpcError struct {
@@ -157,12 +161,18 @@ func (c *Client) Err() error {
 
 // Call sends one JSON-RPC request and waits for its result.
 func (c *Client) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	raw, _, err := c.call(ctx, method, params)
+	return raw, err
+}
+
+// call is [Client.Call] plus the reply's [response.liveBefore].
+func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, int64, error) {
 	id := strconv.FormatInt(c.nextID.Add(1), 10)
 	ch := make(chan response, 1)
 	c.mu.Lock()
 	if c.err != nil {
 		c.mu.Unlock()
-		return nil, c.err
+		return nil, 0, c.err
 	}
 	c.pending[id] = ch
 	c.mu.Unlock()
@@ -179,30 +189,30 @@ func (c *Client) Call(ctx context.Context, method string, params any) (json.RawM
 		Params  any    `json:"params,omitempty"`
 	}{"2.0", id, method, params})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := c.conn.Write(ctx, websocket.MessageText, req); err != nil {
-		return nil, fmt.Errorf("vmservice: %s: %w", method, err)
+		return nil, 0, fmt.Errorf("vmservice: %s: %w", method, err)
 	}
 	select {
 	case resp := <-ch:
 		if resp.Error != nil {
-			return nil, fmt.Errorf("%s: %w", method, resp.Error)
+			return nil, 0, fmt.Errorf("%s: %w", method, resp.Error)
 		}
-		return resp.Result, nil
+		return resp.Result, resp.liveBefore, nil
 	case <-c.done:
 		// The reply may have landed just before the drop.
 		select {
 		case resp := <-ch:
 			if resp.Error != nil {
-				return nil, fmt.Errorf("%s: %w", method, resp.Error)
+				return nil, 0, fmt.Errorf("%s: %w", method, resp.Error)
 			}
-			return resp.Result, nil
+			return resp.Result, resp.liveBefore, nil
 		default:
-			return nil, c.Err()
+			return nil, 0, c.Err()
 		}
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, 0, ctx.Err()
 	}
 }
 
@@ -267,15 +277,22 @@ func (c *Client) InspectVM(ctx context.Context) (VMInfo, error) {
 
 // History fetches the isolate's buffered records, oldest first.
 func (c *Client) History(ctx context.Context, isolateID, isolateName string) ([]record.Record, error) {
-	raw, err := c.Call(ctx, HistoryExtension, map[string]string{"isolateId": isolateID})
+	recs, _, err := c.history(ctx, isolateID, isolateName)
+	return recs, err
+}
+
+// history is [Client.History] plus how many [Client.Records] records preceded
+// the reply on the wire.
+func (c *Client) history(ctx context.Context, isolateID, isolateName string) ([]record.Record, int64, error) {
+	raw, liveBefore, err := c.call(ctx, HistoryExtension, map[string]string{"isolateId": isolateID})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var hist struct {
 		Records []json.RawMessage `json:"records"`
 	}
 	if err := json.Unmarshal(raw, &hist); err != nil {
-		return nil, fmt.Errorf("%s: %w", HistoryExtension, err)
+		return nil, 0, fmt.Errorf("%s: %w", HistoryExtension, err)
 	}
 	return lo.FilterMap(hist.Records, func(b json.RawMessage, _ int) (record.Record, bool) {
 		r, err := record.Decode(b)
@@ -288,7 +305,7 @@ func (c *Client) History(ctx context.Context, isolateID, isolateName string) ([]
 			r.IsolateName = isolateName
 		}
 		return r, true
-	}), nil
+	}), liveBefore, nil
 }
 
 // envelope is any inbound message: a response (ID set) or a notification.
@@ -313,6 +330,7 @@ func (c *Client) read() {
 	defer close(c.done)
 	defer close(c.live)
 	ctx := context.Background()
+	var passed int64
 	for {
 		_, b, err := c.conn.Read(ctx)
 		if err != nil {
@@ -327,6 +345,7 @@ func (c *Client) read() {
 		}
 		switch {
 		case len(env.ID) > 0:
+			env.liveBefore = passed
 			c.deliver(env)
 		case env.Method == "streamNotify" &&
 			env.Params.StreamID == StreamID &&
@@ -342,6 +361,7 @@ func (c *Client) read() {
 			}
 			select {
 			case c.live <- r:
+				passed++
 			case <-c.quit:
 			}
 		}
