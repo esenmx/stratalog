@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
+
 	"github.com/esenmx/stratalog/tools/strata/record"
 )
 
@@ -102,10 +104,9 @@ func records() []record.Record {
 	})
 
 	// Taller than the screen: many keys (↓ scrolls through before moving on).
-	keys := make([]string, 40)
-	for i := range keys {
-		keys[i] = fmt.Sprintf(`"prop_%02d": {"value": %d, "seen": %t}`, i, i*7, i%2 == 0)
-	}
+	keys := lo.Times(40, func(i int) string {
+		return fmt.Sprintf(`"prop_%02d": {"value": %d, "seen": %t}`, i, i*7, i%2 == 0)
+	})
 	add("Analytics", "info", "screen_view with 40 properties", "{"+strings.Join(keys, ",")+"}")
 
 	// Taller than the screen under wrap (w): one long value, one long header.

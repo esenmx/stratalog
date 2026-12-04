@@ -4,7 +4,7 @@ package tree
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -67,92 +67,66 @@ type Row struct {
 
 // Parse builds the tree for raw. The root is open; every node below starts
 // closed.
-func Parse(raw json.RawMessage) (*Node, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
+func Parse(raw []byte) (*Node, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	root, err := parseValue(dec, "")
 	if err != nil {
 		return nil, fmt.Errorf("tree: %w", err)
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("tree: trailing data after JSON value")
 	}
 	root.Open = true
 	return root, nil
 }
 
-func parseValue(dec *json.Decoder, rawKey string) (*Node, error) {
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	safeKey := termsafe.Inline(rawKey)
-	switch t := tok.(type) {
-	case json.Delim:
-		switch t {
-		case '{':
-			return parseContainer(dec, Object, safeKey, rawKey)
-		case '[':
-			return parseContainer(dec, Array, safeKey, rawKey)
-		default:
-			return nil, fmt.Errorf("unexpected %q", t)
+func parseValue(dec *jsontext.Decoder, rawKey string) (*Node, error) {
+	n := &Node{Key: termsafe.Inline(rawKey), RawKey: rawKey, Kind: Scalar}
+	if k := dec.PeekKind(); k == '{' || k == '[' {
+		end := jsontext.Kind(']')
+		n.Kind = Array
+		if k == '{' {
+			n.Kind, end = Object, '}'
 		}
-	case string:
-		lit, err := quote(t)
-		if err != nil {
+		if _, err := dec.ReadToken(); err != nil {
 			return nil, err
 		}
-		var lines []string
-		trimmed := strings.TrimSuffix(t, "\n")
-		if strings.Contains(trimmed, "\n") {
-			rawLines := strings.Split(trimmed, "\n")
-			lines = make([]string, len(rawLines))
-			for i, l := range rawLines {
-				lines[i] = termsafe.Line(strings.TrimSuffix(l, "\r"))
+		// PeekKind is 0 on error; the next read surfaces it.
+		for dec.PeekKind() != end {
+			var key string
+			if n.Kind == Object {
+				tok, err := dec.ReadToken()
+				if err != nil {
+					return nil, err
+				}
+				key = tok.String()
 			}
-		}
-		return &Node{
-			Key:      safeKey,
-			RawKey:   rawKey,
-			Kind:     Scalar,
-			Literal:  lit,
-			Raw:      t,
-			Lines:    lines,
-			IsString: true,
-		}, nil
-	case json.Number:
-		return &Node{Key: safeKey, RawKey: rawKey, Kind: Scalar, Literal: termsafe.Inline(t.String())}, nil
-	case bool:
-		return &Node{Key: safeKey, RawKey: rawKey, Kind: Scalar, Literal: strconv.FormatBool(t)}, nil
-	case nil:
-		return &Node{Key: safeKey, RawKey: rawKey, Kind: Scalar, Literal: "null"}, nil
-	default:
-		return nil, fmt.Errorf("unexpected token %v", tok)
-	}
-}
-
-func parseContainer(dec *json.Decoder, kind Kind, safeKey, rawKey string) (*Node, error) {
-	n := &Node{Key: safeKey, RawKey: rawKey, Kind: kind}
-	for dec.More() {
-		var k string
-		if kind == Object {
-			tok, err := dec.Token()
+			child, err := parseValue(dec, key)
 			if err != nil {
 				return nil, err
 			}
-			var ok bool
-			if k, ok = tok.(string); !ok {
-				return nil, fmt.Errorf("object key %v is not a string", tok)
-			}
+			n.Children = append(n.Children, child)
 		}
-		child, err := parseValue(dec, k)
-		if err != nil {
+		if _, err := dec.ReadToken(); err != nil {
 			return nil, err
 		}
-		n.Children = append(n.Children, child)
+		return n, nil
 	}
-	if _, err := dec.Token(); err != nil { // '}' or ']'
+	v, err := dec.ReadValue()
+	if err != nil {
 		return nil, err
+	}
+	if v.Kind() != '"' {
+		n.Literal = termsafe.Inline(string(v))
+		return n, nil
+	}
+	s, _ := jsontext.AppendUnquote(nil, v) // invalid UTF-8 becomes U+FFFD; the error only reports it
+	n.Raw, n.IsString, n.Literal = string(s), true, quote(string(s))
+	if trimmed := strings.TrimSuffix(n.Raw, "\n"); strings.Contains(trimmed, "\n") {
+		for l := range strings.SplitSeq(trimmed, "\n") {
+			n.Lines = append(n.Lines, termsafe.Line(strings.TrimSuffix(l, "\r")))
+		}
 	}
 	return n, nil
 }
@@ -160,16 +134,11 @@ func parseContainer(dec *json.Decoder, kind Kind, safeKey, rawKey string) (*Node
 // quote re-encodes s as a JSON string, leaving <, > and & unescaped while
 // escaping DEL, C1 controls, and Unicode line separators as \uXXXX so the
 // literal is both valid JSON and safe to write to a terminal.
-func quote(s string) (string, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(s); err != nil {
-		return "", err
-	}
-	encoded := string(bytes.TrimSuffix(b.Bytes(), []byte("\n")))
+func quote(s string) string {
+	b, _ := jsontext.AppendQuote(nil, s) // invalid UTF-8 becomes U+FFFD; the error only reports it
+	encoded := string(b)
 	if !strings.ContainsFunc(encoded, termsafe.IsControl) {
-		return encoded, nil
+		return encoded
 	}
 	var out strings.Builder
 	out.Grow(len(encoded) + 8)
@@ -180,7 +149,7 @@ func quote(s string) (string, error) {
 			out.WriteRune(c)
 		}
 	}
-	return out.String(), nil
+	return out.String()
 }
 
 // Rows lists the visible descendants of n depth-first: its children at
@@ -239,8 +208,7 @@ func (n *Node) PrettyJSON() string {
 func (n *Node) writeJSON(b *strings.Builder, depth int) {
 	switch {
 	case n.IsString:
-		s, _ := quote(n.Raw)
-		b.WriteString(s)
+		b.WriteString(quote(n.Raw))
 		return
 	case n.Kind == Scalar:
 		b.WriteString(n.Literal)
@@ -256,8 +224,7 @@ func (n *Node) writeJSON(b *strings.Builder, depth int) {
 	for i, child := range n.Children {
 		b.WriteString(indent)
 		if n.Kind == Object {
-			k, _ := quote(child.RawKey)
-			b.WriteString(k + ": ")
+			b.WriteString(quote(child.RawKey) + ": ")
 		}
 		child.writeJSON(b, depth+1)
 		if i+1 < len(n.Children) {

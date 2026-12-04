@@ -3,47 +3,124 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/samber/lo"
 
 	"github.com/esenmx/stratalog/tools/strata/record"
 )
 
+// Independent of accents and record.Levels: stratalog's LogLayer constants
+// (packages/stratalog/lib/src/layers.dart) and chirp's level names.
+var (
+	builtinLayers = []string{"App", "State", "Route", "UI", "Network", "Storage", "Auth", "Analytics", "Platform"}
+	levelNames    = []string{"trace", "debug", "info", "notice", "success", "warning", "error", "critical", "wtf"}
+)
+
+// A 120x30 terminal: anything past these sizes is taller than the screen.
+const screenCols, screenRows = 120, 30
+
+type decoded struct {
+	record.Record
+	data any // nil when the record has no data
+}
+
 func TestCaptureDecodesAndCoversEveryCase(t *testing.T) {
-	levels, layers := map[string]bool{}, map[string]bool{}
-	has := map[string]bool{}
-	for _, r := range records() {
+	recs, err := lo.MapErr(records(), func(r record.Record, _ int) (decoded, error) {
 		line := r.JSON()
-		if bytes.Count(line, []byte("\n")) != 0 {
+		if bytes.ContainsRune(line, '\n') {
 			t.Fatalf("record %d spans lines", r.Seq)
 		}
 		got, err := record.Decode(line)
 		if err != nil {
-			t.Fatalf("record %d: %v", r.Seq, err)
+			return decoded{}, err
 		}
-		if len(got.Data) > 0 && !json.Valid(got.Data) {
-			t.Fatalf("record %d: invalid data", r.Seq)
+		d := decoded{Record: got}
+		if len(got.Data) > 0 {
+			err = json.Unmarshal(got.Data, &d.data)
 		}
-		levels[got.Level], layers[got.Layer] = true, true
-		has["error+stack"] = has["error+stack"] || (got.Error != "" && got.Stack != "")
-		has["isolate"] = has["isolate"] || got.IsolateName != ""
-		has["multi-line message"] = has["multi-line message"] || strings.Contains(got.Message, "\n")
-		has["multi-line value"] = has["multi-line value"] || bytes.Contains(got.Data, []byte(`\n`))
-		has["no body"] = has["no body"] || (len(got.Data) == 0 && got.Error == "")
+		return d, err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, l := range record.Levels {
-		if !levels[l.Name] {
-			t.Errorf("no %s record", l.Name)
-		}
-	}
-	for layer := range accents {
-		if !layers[layer] {
-			t.Errorf("no %s record", layer)
+
+	levels := lo.Map(recs, func(r decoded, _ int) string { return r.Level })
+	for _, l := range levelNames {
+		if !slices.Contains(levels, l) {
+			t.Errorf("no %s record", l)
 		}
 	}
-	for c, ok := range has {
-		if !ok {
-			t.Errorf("no %s record", c)
+	layers := lo.Map(recs, func(r decoded, _ int) string { return r.Layer })
+	for _, l := range builtinLayers {
+		if !slices.Contains(layers, l) {
+			t.Errorf("no %s record", l)
 		}
 	}
+	for _, r := range recs {
+		if r.Color == "" {
+			t.Errorf("record %d (%s): no layer color", r.Seq, r.Layer)
+		}
+	}
+
+	for name, ok := range map[string]func(decoded) bool{
+		"custom layer":       func(r decoded) bool { return !slices.Contains(builtinLayers, r.Layer) },
+		"no body":            func(r decoded) bool { return r.data == nil && r.Error == "" },
+		"error+stack":        func(r decoded) bool { return r.Error != "" && r.Stack != "" },
+		"isolate":            func(r decoded) bool { return r.IsolateName != "" },
+		"multi-line message": func(r decoded) bool { return strings.Contains(r.Message, "\n") },
+		"multi-line value": func(r decoded) bool {
+			return someNode(r.data, func(v any) bool { s, ok := v.(string); return ok && strings.Contains(s, "\n") })
+		},
+		"4-level nesting": func(r decoded) bool { return depth(r.data) >= 5 }, // root + 4
+		"array":           func(r decoded) bool { return someNode(r.data, func(v any) bool { _, ok := v.([]any); return ok }) },
+		"empty object": func(r decoded) bool {
+			return someNode(r.data, func(v any) bool { m, ok := v.(map[string]any); return ok && len(m) == 0 })
+		},
+		"empty array": func(r decoded) bool {
+			return someNode(r.data, func(v any) bool { a, ok := v.([]any); return ok && len(a) == 0 })
+		},
+		"many keys": func(r decoded) bool { m, ok := r.data.(map[string]any); return ok && len(m) > screenRows },
+		"tall value": func(r decoded) bool {
+			return someNode(r.data, func(v any) bool { s, ok := v.(string); return ok && len(s) > screenCols*screenRows })
+		},
+		"tall header": func(r decoded) bool { return len(r.Message) > screenCols*screenRows },
+	} {
+		if !slices.ContainsFunc(recs, ok) {
+			t.Errorf("no %s record", name)
+		}
+	}
+	if len(recs) <= screenRows {
+		t.Errorf("%d records: too few to page", len(recs))
+	}
+}
+
+// depth counts nested containers: 0 for a scalar or nil, 1 for a flat object.
+func depth(v any) int {
+	var kids []any
+	switch v := v.(type) {
+	case map[string]any:
+		kids = lo.Values(v)
+	case []any:
+		kids = v
+	default:
+		return 0
+	}
+	return 1 + lo.Max(lo.Map(kids, func(k any, _ int) int { return depth(k) }))
+}
+
+// someNode reports whether pred holds for v or any value nested in it.
+func someNode(v any, pred func(any) bool) bool {
+	if pred(v) {
+		return true
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		return lo.SomeBy(lo.Values(v), func(k any) bool { return someNode(k, pred) })
+	case []any:
+		return lo.SomeBy(v, func(k any) bool { return someNode(k, pred) })
+	}
+	return false
 }
