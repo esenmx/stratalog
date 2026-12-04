@@ -31,17 +31,9 @@ func (e runEnv) runTUI(parentCtx context.Context, cfg cliConfig) error {
 		Replay: isReplay,
 	})
 
-	progOpts := []tea.ProgramOption{tea.WithContext(ctx)}
-	if initErr == nil && initial.Kind == vmservice.TargetStdin {
-		tty, err := os.Open("/dev/tty")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tty.Close() }()
-		progOpts = append(progOpts, tea.WithInput(tty))
-	}
-
-	p := tea.NewProgram(model, progOpts...)
+	// No WithInput: when stdin is piped, bubbletea reads keys from the
+	// controlling TTY instead, which leaves stdin free for "-" replay.
+	p := tea.NewProgram(model, tea.WithContext(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
