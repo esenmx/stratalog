@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:async/async.dart' show subscriptionTransformer;
 import 'package:grpc/grpc.dart';
 import 'package:protobuf/protobuf.dart';
 import 'package:stratalog/redact.dart' as redact;
@@ -374,7 +375,8 @@ Object? protoLogShape(
 
 // Pass-through [ResponseStream] proxy that reports each call's terminal event
 // from the caller's own subscription — the stream is single-subscription, so
-// a side listener is impossible. `fromHandlers` keeps pause/resume/cancel and
+// a side listener is impossible. `fromHandlers` observes error/done and
+// `subscriptionTransformer` observes cancel, both keeping pause/resume and
 // event delivery semantics of the inner stream; [single] (the seam generated
 // client-streaming stubs consume) bypasses the transformer, so it side-listens
 // on the future instead.
@@ -386,35 +388,28 @@ final class _TerminalObservingStream<R>(
 }) extends StreamView<R> implements ResponseStream<R> {
   this
     : super(
-        _inner.transform(
-          StreamTransformer<R, R>.fromHandlers(
-            handleError: (error, stackTrace, sink) {
-              _onFailure(error, stackTrace);
-              sink.addError(error, stackTrace);
-            },
-            handleDone: (sink) {
-              _onDone();
-              sink.close();
-            },
-          ),
-        ),
+        _inner
+            .transform(
+              StreamTransformer<R, R>.fromHandlers(
+                handleError: (error, stackTrace, sink) {
+                  _onFailure(error, stackTrace);
+                  sink.addError(error, stackTrace);
+                },
+                handleDone: (sink) {
+                  _onDone();
+                  sink.close();
+                },
+              ),
+            )
+            .transform(
+              subscriptionTransformer(
+                handleCancel: (subscription) {
+                  _onCancel();
+                  return subscription.cancel();
+                },
+              ),
+            ),
       );
-
-  @override
-  StreamSubscription<R> listen(
-    void Function(R value)? onData, {
-    Function? onError,
-    void Function()? onDone,
-    bool? cancelOnError,
-  }) => _CancelObservingSubscription(
-    super.listen(
-      onData,
-      onError: onError,
-      onDone: onDone,
-      cancelOnError: cancelOnError,
-    ),
-    _onCancel,
-  );
 
   @override
   ResponseFuture<R> get single {
@@ -445,36 +440,4 @@ final class _TerminalObservingStream<R>(
     _onCancel();
     return _inner.cancel();
   }
-}
-
-final class _CancelObservingSubscription<R>(
-  final StreamSubscription<R> _inner,
-  final void Function() _onCancel,
-) implements StreamSubscription<R> {
-  @override
-  Future<void> cancel() {
-    _onCancel();
-    return _inner.cancel();
-  }
-
-  @override
-  void onData(void Function(R data)? handleData) => _inner.onData(handleData);
-
-  @override
-  void onError(Function? handleError) => _inner.onError(handleError);
-
-  @override
-  void onDone(void Function()? handleDone) => _inner.onDone(handleDone);
-
-  @override
-  void pause([Future<void>? resumeSignal]) => _inner.pause(resumeSignal);
-
-  @override
-  void resume() => _inner.resume();
-
-  @override
-  bool get isPaused => _inner.isPaused;
-
-  @override
-  Future<E> asFuture<E>([E? futureValue]) => _inner.asFuture<E>(futureValue);
 }

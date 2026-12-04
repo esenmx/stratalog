@@ -16,6 +16,7 @@ environment:
   sdk: ^3.13.0
 
 dependencies:
+  async: ^2.13.1
   grpc: ^5.1.0
   protobuf: ^6.0.0
   stratalog:
