@@ -1385,7 +1385,7 @@ func TestWrapWalkKeepsBodyAndLineOffsetInBounds(t *testing.T) {
 			"key": func(t *rapid.T) {
 				do(key(rapid.SampledFrom([]string{
 					"pgup", "pgdown", "g", "G", "enter", "space", "right", "left",
-					"l", "h", "E", "w", "esc", "tab", "shift+tab", "n", "N", "f", "1", "?", "L", "F", "c",
+					"l", "h", "E", "w", "esc", "tab", "shift+tab", "n", "N", "f", "1", "?", "L", "F", "c", "v", "y", "Y",
 				}).Draw(t, "key")))
 			},
 		})
@@ -1411,6 +1411,9 @@ func checkWalkStep(t *rapid.T, m *Model, before rowID, msg tea.Msg) {
 	}
 	if m.offset > m.cursor && linePos.MatchString(m.statusText()) {
 		t.Fatalf("%T %v: status shows line position while cursor %d is above offset %d", msg, msg, m.cursor, m.offset)
+	}
+	if _, ok := m.entryIdx[m.selAnchor]; m.selAnchor != nil && (!ok || len(m.selection()) == 0) {
+		t.Fatalf("%T %v: selection anchored on a dropped record or holding none", msg, msg)
 	}
 	after, _ := m.cursorID()
 	if len(m.rows) > 0 && m.onHeader() && m.offset > m.recordEnd(m.cursor) {
@@ -1709,9 +1712,191 @@ func TestHelpBarListsEveryBoundKey(t *testing.T) {
 	t.Parallel()
 	m := sizedModel(t, 250, 20, appBoot())
 	send(m, key("?"))
-	for _, s := range []string{"Tab/S-Tab next", "PgUp/PgDn page", "y/Y copy", "f/F layer", "End follow", "Home top", "? help"} {
+	for _, s := range []string{"Tab/S-Tab next", "PgUp/PgDn page", "y/Y copy", "v select", "f/F layer", "End follow", "Home top", "? help"} {
 		if !shows(m, s) {
 			t.Errorf("help bar lacks %q:\n%s", s, screen(m))
 		}
+	}
+}
+
+// clip is the clipboard text cmd sets, or "" for none.
+func clip(cmd tea.Cmd) string {
+	if cmd == nil {
+		return ""
+	}
+	return fmt.Sprint(cmd())
+}
+
+func TestRangeSelectCopiesEveryRecordBetweenAnchorAndCursor(t *testing.T) {
+	t.Parallel()
+	recs := numbered("rec %d", 0, 4)
+	jsonLines := func(idx ...int) string {
+		return strings.Join(lo.Map(idx, func(i, _ int) string { return string(recs[i].JSON()) }), "\n")
+	}
+	for name, tc := range map[string]struct {
+		keys   []string
+		want   string
+		notice string
+	}{
+		"forward Y is JSON lines": {keys: []string{"g", "v", "down", "down", "Y"}, want: jsonLines(0, 1, 2), notice: "copied 3 records"},
+		"upward keeps time order": {keys: []string{"v", "up", "up", "Y"}, want: jsonLines(1, 2, 3), notice: "copied 3 records"},
+		"anchor alone is one":     {keys: []string{"g", "down", "v", "Y"}, want: jsonLines(1), notice: "copied 1 record ·"},
+		"End stops at the last":   {keys: []string{"g", "down", "v", "end", "Y"}, want: jsonLines(1, 2, 3), notice: "copied 3 records"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(t, recs...)
+			send(m, keys(tc.keys[:len(tc.keys)-1]...)...)
+			if got := clip(send(m, key(tc.keys[len(tc.keys)-1]))); got != tc.want {
+				t.Errorf("copied\n%q\nwant\n%q", got, tc.want)
+			}
+			if !shows(m, tc.notice) {
+				t.Errorf("status lacks %q:\n%s", tc.notice, screen(m))
+			}
+			if m.selAnchor != nil {
+				t.Error("selection survived the copy")
+			}
+		})
+	}
+}
+
+func TestRangeSelectYDescribesEachRecordSeparatedByABlankLine(t *testing.T) {
+	t.Parallel()
+	m := newModel(t, appBoot(), network())
+	got := clip(send(m, keys("g", "v", "down", "y")...))
+	boot, net, ok := strings.Cut(got, "\n\n")
+	if !ok || !strings.HasSuffix(boot, "[App] info: demo boot") || strings.Contains(net, "demo boot") ||
+		!strings.Contains(net, "[Network] info: ← 200 GET") || !strings.Contains(net, "\ndata: {\n  \"status\": 200,") {
+		t.Errorf("copied %q, want the App record, a blank line, then the Network record with its data", got)
+	}
+}
+
+func TestRangeSelectExtendsByTab(t *testing.T) {
+	t.Parallel()
+	m := newModel(t, appBoot(), network(), network())
+	want := strings.Join([]string{string(appBoot().JSON()), string(network().JSON()), string(network().JSON())}, "\n")
+	if got := clip(send(m, keys("g", "v", "tab", "tab", "Y")...)); got != want {
+		t.Errorf("copied\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRangeSelectEndIgnoresLaterArrivals(t *testing.T) {
+	t.Parallel()
+	recs := numbered("rec %d", 0, 5)
+	m := newModel(t, recs[:3]...)
+	send(m, keys("g", "v", "end")...)
+	for _, r := range recs[3:] {
+		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
+	}
+	want := strings.Join(lo.Map(recs[:3], func(r record.Record, _ int) string { return string(r.JSON()) }), "\n")
+	if got := clip(send(m, key("Y"))); got != want {
+		t.Errorf("copied\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRangeSelectNoticeAndStatus(t *testing.T) {
+	t.Parallel()
+	m := newModel(t, numbered("rec %d", 0, 4)...)
+	send(m, keys("g", "v", "down", "down")...)
+	if !shows(m, "3 selected") {
+		t.Errorf("status lacks selection count:\n%s", screen(m))
+	}
+	marked := lo.Filter(strings.Split(screen(m), "\n"), func(l string, _ int) bool { return strings.HasPrefix(l, selMark+" ") })
+	if len(marked) != 2 { // rec 0 and rec 1; rec 2 carries the cursor
+		t.Errorf("marked %d rows, want 2:\n%s", len(marked), screen(m))
+	}
+	send(m, key("y"))
+	if !shows(m, "copied 3 records") {
+		t.Errorf("status lacks copy notice:\n%s", screen(m))
+	}
+	if shows(m, "selected") || strings.Contains(screen(m), selMark) {
+		t.Errorf("selection still shown after copy:\n%s", screen(m))
+	}
+}
+
+func TestRangeSelectSkipsHiddenRecordsAndDividers(t *testing.T) {
+	t.Parallel()
+	recs := numbered("rec %d", 0, 3)
+	other := appBoot()
+	other.Seq, other.Message = 99, "other"
+	m := newModel(t, recs[0], other)
+	send(m, RecordMsg(vmservice.Item{Rec: recs[1], Restarted: true}, 0))
+	send(m, RecordMsg(vmservice.Item{Rec: recs[2]}, 0))
+	send(m, key("/"))
+	send(m, typed("rec")...)
+	send(m, keys("enter", "g", "v", "down", "down")...)
+	if !shows(m, "3 selected") {
+		t.Errorf("status lacks the visible count:\n%s", screen(m))
+	}
+	if !slices.ContainsFunc(strings.Split(screen(m), "\n"), func(l string) bool { return strings.HasPrefix(l, "  ── "+restartedLabel) }) {
+		t.Errorf("divider inside the selection is marked or missing:\n%s", screen(m))
+	}
+	want := strings.Join([]string{string(recs[0].JSON()), string(recs[1].JSON()), string(recs[2].JSON())}, "\n")
+	if got := clip(send(m, key("Y"))); got != want {
+		t.Errorf("copied\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRangeSelectFromInsideARecordCopiesWholeRecords(t *testing.T) {
+	t.Parallel()
+	m := newModel(t, appBoot(), network())
+	send(m, keys("g", "v", "down", "enter")...)
+	stepInside(t, m)
+	want := strings.Join([]string{string(appBoot().JSON()), string(network().JSON())}, "\n")
+	if got := clip(send(m, key("Y"))); got != want {
+		t.Errorf("copied\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRangeSelectStopsFollowing(t *testing.T) {
+	t.Parallel()
+	m := newModel(t, numbered("rec %d", 0, 2)...)
+	send(m, key("v"))
+	send(m, RecordMsg(vmservice.Item{Rec: numbered("rec %d", 2, 1)[0]}, 0))
+	if got, want := clip(send(m, key("Y"))), string(numbered("rec %d", 1, 1)[0].JSON()); got != want {
+		t.Errorf("a new record joined the selection: copied %q, want %q", got, want)
+	}
+}
+
+func TestRangeSelectCancels(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		keys      []string
+		wantQuery string
+	}{
+		"v again":           {keys: []string{"v"}, wantQuery: "rec"},
+		"query change":      {keys: []string{"/", "0"}, wantQuery: "rec0"},
+		"level change":      {keys: []string{"L"}, wantQuery: "rec"},
+		"layer change":      {keys: []string{"f", "a", "enter"}, wantQuery: "rec"},
+		"esc keeps filter":  {keys: []string{"esc"}, wantQuery: "rec"},
+		"c clears records":  {keys: []string{"c"}, wantQuery: "rec"},
+		"second esc filter": {keys: []string{"esc", "esc"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(t, numbered("rec %d", 0, 3)...)
+			send(m, key("/"))
+			send(m, typed("rec")...)
+			send(m, keys("enter", "g", "v", "down")...)
+			send(m, keys(tc.keys...)...)
+			if m.selAnchor != nil {
+				t.Fatal("selection still active")
+			}
+			if m.query != tc.wantQuery {
+				t.Errorf("query = %q, want %q", m.query, tc.wantQuery)
+			}
+		})
+	}
+}
+
+func TestRangeSelectShrinksWhenItsAnchorIsDropped(t *testing.T) {
+	t.Parallel()
+	recs := numbered("r%d", 0, MaxEntries+1)
+	m := newModel(t, recs[:MaxEntries]...)
+	send(m, keys("g", "v", "down", "down")...)
+	send(m, RecordMsg(vmservice.Item{Rec: recs[MaxEntries]}, 0))
+	want := string(recs[1].JSON()) + "\n" + string(recs[2].JSON())
+	if got := clip(send(m, key("Y"))); got != want {
+		t.Errorf("copied\n%q\nwant\n%q", got, want)
 	}
 }

@@ -184,6 +184,9 @@ type Model struct {
 	wrap       bool
 	showHelp   bool
 	openAll    bool // E: every record, including later arrivals, fully open
+	// selAnchor is the record v started a range selection on, or nil: the
+	// selection is every visible record from it through the cursor's.
+	selAnchor *Entry
 
 	filter    textinput.Model
 	filtering bool
@@ -336,7 +339,7 @@ func (m *Model) layerKey(msg tea.KeyPressMsg) {
 		}
 	case "a":
 		clear(m.layers)
-		m.dirty = true
+		m.refilter()
 	default:
 		if len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
 			idx := int(s[0] - '1')
@@ -354,7 +357,14 @@ func (m *Model) toggleLayer(lower string) {
 	} else {
 		m.layers[lower] = true
 	}
-	m.dirty = true
+	m.refilter()
+}
+
+// refilter marks rows stale after a filter change and ends any selection: a
+// filter hiding the cursor's record relocates the cursor, which would move
+// the selection's far end without a key press.
+func (m *Model) refilter() {
+	m.dirty, m.selAnchor = true, nil
 }
 
 func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
@@ -370,7 +380,7 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "pgdown":
 		m.page(max(m.bodyHeight()-1, 1))
 	case "G", "end":
-		m.follow = true
+		m.toEnd()
 	case "g", "home":
 		m.cursor, m.offset, m.lineOff = 0, 0, 0
 		m.follow = false
@@ -405,9 +415,17 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		m.toggleAll()
 	case "w":
 		m.wrap = !m.wrap
+	case "v":
+		m.toggleSelect()
 	case "y":
+		if m.selAnchor != nil {
+			return m.yankSelection(describeEntry, "\n\n")
+		}
 		return m.yankFocused()
 	case "Y":
+		if m.selAnchor != nil {
+			return m.yankSelection(func(e *Entry) string { return string(e.Rec.JSON()) }, "\n")
+		}
 		return m.yankRecordJSON()
 	case "/":
 		m.filtering = true
@@ -425,11 +443,15 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 				m.follow = false
 			}
 			clear(m.layers)
-			m.dirty = true
+			m.refilter()
 		}
 	case "esc":
 		if m.showHelp {
 			m.showHelp = false
+			return nil
+		}
+		if m.selAnchor != nil {
+			m.selAnchor = nil
 			return nil
 		}
 		if m.exitRecord() {
@@ -442,11 +464,12 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		m.setQuery("")
 	case "L":
 		m.level = (m.level + 1) % len(record.Levels)
-		m.dirty = true
+		m.refilter()
 	case "?":
 		m.showHelp = !m.showHelp
 	case "c":
 		m.entries, m.rows, m.lost, m.pendingDivider = nil, nil, nil, nil
+		m.selAnchor = nil
 		m.cursorWrap = wrapMemo{}
 		clear(m.entryIdx)
 		m.cursor, m.offset, m.records, m.dropped = 0, 0, 0, 0
@@ -583,6 +606,79 @@ func (m *Model) yankFocused() tea.Cmd {
 	return tea.SetClipboard(text)
 }
 
+// toEnd follows the newest record, or during a selection moves to the last
+// one without following, so arrivals never extend the selection.
+func (m *Model) toEnd() {
+	if m.selAnchor == nil {
+		m.follow = true
+		return
+	}
+	if m.dirty {
+		m.rebuild()
+	}
+	m.land(m.lastHeader())
+}
+
+// toggleSelect starts a range selection on the cursor's record, or ends the
+// one in progress. Starting stops follow, so arrivals never extend it.
+func (m *Model) toggleSelect() {
+	if m.selAnchor != nil {
+		m.selAnchor = nil
+		return
+	}
+	if r, ok := m.current(); ok && r.entry.Divider == "" {
+		m.selAnchor, m.follow = r.entry, false
+	}
+}
+
+// selBounds is the entryIdx span of the active selection: from the anchor
+// through the cursor's record, in either direction.
+func (m *Model) selBounds() (from, to int, ok bool) {
+	r, cur := m.current()
+	if m.selAnchor == nil || !cur {
+		return 0, 0, false
+	}
+	from, okFrom := m.entryIdx[m.selAnchor]
+	to, okTo := m.entryIdx[r.entry]
+	return min(from, to), max(from, to), okFrom && okTo
+}
+
+// selected reports whether e is a record inside the active selection.
+func (m *Model) selected(e *Entry) bool {
+	from, to, ok := m.selBounds()
+	i := m.entryIdx[e]
+	return ok && e.Divider == "" && i >= from && i <= to
+}
+
+// selection is the visible records of the active selection, oldest first.
+// Entries hold consecutive entryIdx values, so the span is one subslice.
+func (m *Model) selection() []*Entry {
+	from, to, ok := m.selBounds()
+	if !ok || len(m.entries) == 0 {
+		return nil
+	}
+	base := m.entryIdx[m.entries[0]]
+	return lo.Filter(m.entries[from-base:to-base+1], func(e *Entry, _ int) bool { return m.visible(e) })
+}
+
+// yankSelection copies each selected record as text, joined by sep, and ends
+// the selection.
+// TODO(P3, strata): a whole-buffer selection is hundreds of KiB of OSC 52;
+// terminals that cap or drop it still leave the "copied" notice.
+func (m *Model) yankSelection(text func(*Entry) string, sep string) tea.Cmd {
+	sel := m.selection()
+	m.selAnchor = nil
+	if len(sel) == 0 {
+		m.notice = "nothing selected"
+		return nil
+	}
+	m.notice = fmt.Sprintf("copied %d records", len(sel))
+	if len(sel) == 1 {
+		m.notice = "copied 1 record"
+	}
+	return tea.SetClipboard(strings.Join(lo.Map(sel, func(e *Entry, _ int) string { return text(e) }), sep))
+}
+
 func (m *Model) yankRecordJSON() tea.Cmd {
 	r, ok := m.current()
 	if !ok || r.entry.Divider != "" {
@@ -625,7 +721,7 @@ func (m *Model) setQuery(q string) {
 	q = strings.ToLower(q)
 	if q != m.query {
 		m.query = q
-		m.dirty = true
+		m.refilter()
 	}
 }
 
@@ -835,6 +931,9 @@ func (m *Model) addEntry(e *Entry) {
 	delete(m.entryIdx, old)
 	m.entries[0] = nil
 	m.entries = m.entries[1:]
+	if old == m.selAnchor {
+		m.selAnchor = m.entries[0] // the selection loses its oldest record
+	}
 	if old.Divider == "" {
 		m.records--
 		m.dropped++
@@ -1296,7 +1395,14 @@ func (m *Model) View() tea.View {
 	return v
 }
 
-const helpLine = " ↑↓ move · →← level · Enter all · Tab/S-Tab next · PgUp/PgDn page · Esc out · / filter · n/N match · f/F layer · L level · End follow · Home top · E every · w wrap · y/Y copy · c clear · ? help · q quit"
+// TODO(P3, strata): at ~213 columns the help line truncates below that
+// width, hiding "v select" and later keys; wrap it over several lines.
+//
+// selMark is a selected row's gutter mark: narrow in every terminal, unlike
+// the East Asian ambiguous-width block elements such as ▌.
+const selMark = "❚"
+
+const helpLine = " ↑↓ move · →← level · Enter all · Tab/S-Tab next · PgUp/PgDn page · Esc out · / filter · n/N match · f/F layer · L level · End follow · Home top · E every · w wrap · y/Y copy · v select · c clear · ? help · q quit"
 
 func (m *Model) wrappedLines(i int) []string {
 	s := m.renderRow(i)
@@ -1306,6 +1412,8 @@ func (m *Model) wrappedLines(i int) []string {
 	if i == m.cursor && m.cursorWrap.wrap && m.cursorWrap.width == m.width && m.cursorWrap.in == s {
 		return m.cursorWrap.out
 	}
+	// TODO(P3, strata): continuation lines start at column 0 with no gutter,
+	// so neither the cursor nor selMark shows how tall a wrapped row is.
 	// Each wrapped line must carry its own style: View drops the leading lines
 	// of a tall row, and ansi.Wrap opens a style only on the first.
 	wrapped := lipgloss.Wrap(s, m.width, "/?&=-_,.:;")
@@ -1378,6 +1486,9 @@ func (m *Model) statusText() string {
 	if m.notice != "" {
 		parts = append(parts, m.notice)
 	}
+	if m.selAnchor != nil {
+		parts = append(parts, fmt.Sprintf("%d selected", len(m.selection())))
+	}
 	if hi := m.maxLineOff(); hi > 0 {
 		h := m.bodyHeight()
 		parts = append(parts, fmt.Sprintf("line %d-%d/%d", m.lineOff+1, m.lineOff+h, hi+h))
@@ -1436,8 +1547,13 @@ func (m *Model) stateText() string {
 func (m *Model) renderRow(i int) string {
 	r := m.rows[i]
 	gutter := "  "
-	if i == m.cursor {
+	switch {
+	case i == m.cursor:
 		gutter = m.th.cursor.Render("❯ ")
+	case m.selected(r.entry):
+		// TODO(P3, strata): the cursor row never shows selMark, so a
+		// one-record selection is marked only by the status count.
+		gutter = m.th.cursor.Render(selMark) + " "
 	}
 	const indent = "    "
 	switch r.kind {

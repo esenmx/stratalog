@@ -7,8 +7,9 @@ import "github.com/esenmx/stratalog/tools/strata/tree"
 // depth level, and → at full depth steps onto the first expandable row
 // inside; Enter/Space expand or collapse the whole record. Inside, the same
 // keys act on single rows; Esc returns to the header. Tab/Shift+Tab jump
-// between expandable rows anywhere. The cursor may rest on a body row only
-// while it stays inside the record it entered — see [Model.snapToRecord].
+// between expandable rows anywhere; v anchors a range of whole records that
+// spans to the cursor's for y/Y to copy. The cursor may rest on a body row
+// only while it stays inside the record it entered — see [Model.snapToRecord].
 
 // onHeader reports whether the cursor row is a record header or divider.
 func (m *Model) onHeader() bool {
