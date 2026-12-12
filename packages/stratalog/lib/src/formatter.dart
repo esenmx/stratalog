@@ -5,6 +5,7 @@ import 'package:chirp/chirp.dart';
 import 'package:chirp/chirp_spans.dart';
 
 import 'package:stratalog/src/palette.dart';
+import 'package:stratalog/src/snapshot.dart';
 
 /// Draws a colored left border along every line of [child] — one visual
 /// gutter per record instead of a full box.
@@ -242,7 +243,7 @@ final class StructuredLogFormatter({
   }) => _formatJsonValue(data, 0, 0, .identity(), maxInlineWidth);
 
   /// chirp's writer dispatch loop has no try/catch around a sink — a throw
-  /// here would skip every writer queued after this one. `_jsonFallback`
+  /// here would skip every writer queued after this one. [jsonSafeLeaf]
   /// handles a non-encodable leaf; this belt covers what it can't, cyclic
   /// data throwing from the encoder's own walk before any leaf is reached.
   static String _encodeData(Map<String, Object?> data) {
@@ -274,8 +275,8 @@ final class StructuredLogFormatter({
         return jsonEncode(value);
       case final num n when n.isFinite:
         return jsonEncode(n);
-      case final TypedData bytes:
-        return jsonEncode('<${bytes.lengthInBytes}-byte blob elided>');
+      case TypedData():
+        return jsonEncode(jsonSafeLeaf(value));
       case final Map<Object?, Object?> map:
         if (map.isEmpty) return '{}';
         if (!active.add(map)) throw JsonCyclicError(map);
@@ -306,7 +307,7 @@ final class StructuredLogFormatter({
           active.remove(list);
         }
       default:
-        return jsonEncode(_jsonFallback(value));
+        return jsonEncode(jsonSafeLeaf(value));
     }
   }
 
@@ -326,17 +327,6 @@ final class StructuredLogFormatter({
     }
     final indent = '  ' * depth;
     return '$open\n$indent  ${parts.join(',\n$indent  ')}\n$indent$close';
-  }
-
-  static Object? _jsonFallback(Object? o) {
-    if (o case final TypedData bytes) {
-      return '<${bytes.lengthInBytes}-byte blob elided>';
-    }
-    try {
-      return o.toString();
-    } on Object catch (_) {
-      return '<unencodable: ${o.runtimeType}>';
-    }
   }
 
   ConsoleColor _colorForLogger(String? name) =>

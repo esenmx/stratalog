@@ -143,11 +143,9 @@ final class VmStreamWriter({
         return v;
       case final double d when d.isFinite:
         return d;
-      case num():
-        return v.toString();
-      // Before Iterable: a Uint8List is an Iterable<int>.
-      case final TypedData bytes:
-        return '<${bytes.lengthInBytes}-byte blob elided>';
+      // TypedData before Iterable: a Uint8List is an Iterable<int>.
+      case TypedData():
+        return jsonSafeLeaf(v);
       case final Map<Object?, Object?> map:
         return <String, Object?>{
           for (final MapEntry(:key, :value) in map.entries)
@@ -156,11 +154,7 @@ final class VmStreamWriter({
       case final Iterable<Object?> items:
         return [for (final item in items) _jsonSafe(item)];
       default:
-        try {
-          return v.toString();
-        } on Object catch (_) {
-          return '<unencodable: ${v.runtimeType}>';
-        }
+        return jsonSafeLeaf(v);
     }
   }
 

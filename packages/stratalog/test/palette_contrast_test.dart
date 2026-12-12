@@ -6,18 +6,11 @@ import 'package:chirp/chirp.dart';
 import 'package:stratalog/stratalog.dart';
 import 'package:test/test.dart';
 
-import '../tool/contrast_report.dart' show contrast, luminance;
+import '../tool/contrast_report.dart' show backgrounds, contrast, luminance;
 
 /// The palette's core promise, enforced: every color stays readable on the
-/// four target backgrounds. Sweep replacements with
+/// four target backgrounds (shared with the tool). Sweep replacements with
 /// `dart run tool/contrast_report.dart` before changing a pick.
-const _backgrounds = <String, (int, int, int)>{
-  'solarized light #fdf6e3': (0xfd, 0xf6, 0xe3),
-  'soft gray light #f2f0eb': (0xf2, 0xf0, 0xeb),
-  'solarized dark #002b36': (0x00, 0x2b, 0x36),
-  'soft gray dark #1e1e1e': (0x1e, 0x1e, 0x1e),
-};
-
 const _minRatio = 3.0;
 
 void main() {
@@ -31,7 +24,7 @@ void main() {
     for (final (i, c) in LogPalette.hashPool.indexed) 'hashPool[$i]': c,
   };
 
-  for (final MapEntry(key: bgName, value: (r, g, b)) in _backgrounds.entries) {
+  for (final MapEntry(key: bgName, value: (r, g, b)) in backgrounds.entries) {
     test('palette passes >= $_minRatio contrast on $bgName', () {
       final bgLum = luminance(r, g, b);
       final failures = <String>[

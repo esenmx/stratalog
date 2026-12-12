@@ -5,6 +5,8 @@ import 'package:chirp/chirp.dart';
 import 'package:stratalog/stratalog.dart';
 import 'package:test/test.dart';
 
+import 'fixtures.dart';
+
 /// Captures the record its wrapper hands down — proves what [ElidingFormatter]
 /// forwards without rendering. Non-default separator/caller flag prove
 /// delegation.
@@ -20,13 +22,6 @@ final class _CaptureFormatter extends ChirpFormatter {
   @override
   void format(LogRecord record, MessageBuffer buffer) => seen = record;
 }
-
-LogRecord _record(Map<String, Object?> data) => LogRecord(
-  message: 'm',
-  timestamp: DateTime(2020),
-  wallClock: DateTime(2020),
-  data: data,
-);
 
 /// [elideJson] typed to its map result — the one place the necessary
 /// non-null cast lives.
@@ -66,11 +61,6 @@ void main() {
   group('elideJson', () {
     test('preserves map shape and every key', () {
       check(_elideMap({'a': 1, 'b': 2}).keys).deepEquals(['a', 'b']);
-    });
-
-    test('clips an oversized leaf string', () {
-      final out = _elideMap({'note': 'x' * 100}, maxStringChars: 8);
-      check(out['note']).equals('${'x' * 8}…(+92 chars)');
     });
 
     test('keeps keepKeys verbatim past every cap', () {
@@ -213,18 +203,6 @@ void main() {
           .isA<Map<Object?, Object?>>()
           .deepEquals({'id': 'A' * 2000, 'note': '${'x' * 8}…(+92 chars)'});
     });
-
-    test('an aliased map across entries elides at every occurrence, never '
-        '<cycle>', () {
-      final shared = <String, Object?>{'status': 200};
-      final out = elideData({'request': shared, 'mirror': shared});
-      check(out['request'])
-          .isA<Map<Object?, Object?>>()
-          .deepEquals({'status': 200});
-      check(out['mirror'])
-          .isA<Map<Object?, Object?>>()
-          .deepEquals({'status': 200});
-    });
   });
 
   group('ElidingFormatter', () {
@@ -233,15 +211,15 @@ void main() {
       ElidingFormatter(
         inner,
         maxStringChars: 8,
-      ).format(_record({'body': 'x' * 100}), .file());
+      ).format(record(data: {'body': 'x' * 100}), .file());
       check(inner.seen!.data['body']).equals('${'x' * 8}…(+92 chars)');
     });
 
     test('passes an empty-data record through untouched', () {
       final inner = _CaptureFormatter();
-      final record = _record({});
-      ElidingFormatter(inner).format(record, .file());
-      check(inner.seen).identicalTo(record);
+      final rec = record(data: {});
+      ElidingFormatter(inner).format(rec, .file());
+      check(inner.seen).identicalTo(rec);
     });
 
     test('delegates recordSeparator and requiresCallerInfo to inner', () {
@@ -261,9 +239,11 @@ void main() {
       ElidingFormatter(
         StructuredLogFormatter(showTimestamp: false, showLocation: false),
       ).format(
-        _record({
-          'body': {'avatar': 'A' * 4000, 'error': 'account suspended'},
-        }),
+        record(
+          data: {
+            'body': {'avatar': 'A' * 4000, 'error': 'account suspended'},
+          },
+        ),
         MessageBuffer(buffer),
       );
       final output = buffer.toString();
@@ -277,10 +257,7 @@ void main() {
       final inner = _CaptureFormatter();
       final caller = StackTrace.current;
       ElidingFormatter(inner).format(
-        LogRecord(
-          message: 'm',
-          timestamp: DateTime(2020),
-          wallClock: DateTime(2020),
+        record(
           caller: caller,
           loggerName: 'Network',
           data: {'body': 'x' * 100},
@@ -293,13 +270,8 @@ void main() {
   });
 
   group('layerElision', () {
-    LogRecord layerRecord(String layer, Map<String, Object?> data) => LogRecord(
-      message: 'm',
-      timestamp: DateTime(2020),
-      wallClock: DateTime(2020),
-      loggerName: layer,
-      data: data,
-    );
+    LogRecord layerRecord(String layer, Map<String, Object?> data) =>
+        record(loggerName: layer, data: data);
 
     test('a layer configured with ElisionConfig.none passes to inner '
         'verbatim — the identical instance, no copy', () {

@@ -6,9 +6,11 @@ import 'package:chirp/chirp.dart';
 import 'package:stratalog/stratalog.dart';
 import 'package:test/test.dart';
 
+import 'fixtures.dart';
+
 /// Renders through the real pipeline (logger -> console writer -> formatter)
-/// with ANSI-256 forced on, capturing the final string.
-List<String> render(
+/// with ANSI-256 forced on, capturing the ANSI-stripped output.
+String render(
   void Function(LogLayer logger) log, {
   StructuredLogFormatter? formatter,
   LogLayer layer = .network,
@@ -22,16 +24,12 @@ List<String> render(
   Chirp.root = root;
   log(layer);
   Chirp.root = null;
-  return lines;
+  return lines.single.replaceAll(RegExp('\x1B\\[[0-9;]*m'), '');
 }
-
-String stripAnsi(String s) => s.replaceAll(RegExp('\x1B\\[[0-9;]*m'), '');
 
 void main() {
   test('header shows badge, level, and body carries the gutter', () {
-    final out = stripAnsi(
-      render((l) => l.warning('slow response'), layer: .auth).single,
-    );
+    final out = render((l) => l.warning('slow response'), layer: .auth);
     final lines = out.split('\n');
 
     check(lines.first).startsWith(' Auth ');
@@ -40,16 +38,14 @@ void main() {
   });
 
   test('every body line is bordered, none dangling', () {
-    final out = stripAnsi(
-      render(
-        (l) => l.info(
-          'line1\nline2',
-          data: {'k': 'v'},
-          error: Exception('boom'),
-          stackTrace: .current,
-        ),
-        layer: .auth,
-      ).single,
+    final out = render(
+      (l) => l.info(
+        'line1\nline2',
+        data: {'k': 'v'},
+        error: Exception('boom'),
+        stackTrace: .current,
+      ),
+      layer: .auth,
     );
     final lines = out.split('\n');
 
@@ -67,9 +63,7 @@ void main() {
   });
 
   test('unencodable data objects fall back to toString', () {
-    final out = stripAnsi(
-      render((l) => l.info('x', data: {'obj': Object()})).single,
-    );
+    final out = render((l) => l.info('x', data: {'obj': Object()}));
     check(out).contains("Instance of 'Object'");
   });
 
@@ -77,10 +71,8 @@ void main() {
     // chirp's writer dispatch loop has no try/catch around a sink — this
     // must render, not throw, or every writer queued after this one is
     // skipped for the record.
-    final out = stripAnsi(
-      render((l) => l.info('x', data: {'obj': _ThrowsOnToString()})).single,
-    );
-    check(out).contains('<unencodable: _ThrowsOnToString>');
+    final out = render((l) => l.info('x', data: {'obj': ThrowsOnToString()}));
+    check(out).contains('<unencodable: ThrowsOnToString>');
   });
 
   test('a cyclic data map never crashes the format call', () {
@@ -96,14 +88,12 @@ void main() {
     );
     check(formatter.requiresCallerInfo).isFalse();
 
-    final out = stripAnsi(
-      render((l) => l.info('x'), formatter: formatter).single,
-    );
+    final out = render((l) => l.info('x'), formatter: formatter);
     check(out.split('\n').first).not((it) => it.contains(' • '));
   });
 
   test('caller info points at the call site, not the delegation frames', () {
-    final out = stripAnsi(render((l) => l.info('x')).single);
+    final out = render((l) => l.info('x'));
     final header = out.split('\n').first;
 
     check(header).contains('formatter_test');
@@ -111,21 +101,19 @@ void main() {
   });
 
   test('raw layer renders the whole body flush-left, no gutter anywhere', () {
-    final out = stripAnsi(
-      render(
-        (l) => l.error(
-          '''
+    final out = render(
+      (l) => l.error(
+        '''
 SELECT * FROM users
 WHERE id = ?''',
-          data: {
-            'args': [42],
-            'duration_ms': 3,
-          },
-          error: Exception('boom'),
-          stackTrace: .current,
-        ),
-        layer: .storage,
-      ).single,
+        data: {
+          'args': [42],
+          'duration_ms': 3,
+        },
+        error: Exception('boom'),
+        stackTrace: .current,
+      ),
+      layer: .storage,
     );
     final lines = out.split('\n');
 
@@ -140,16 +128,14 @@ WHERE id = ?''',
   });
 
   test('raw layer renders the Data block flush-left as valid JSON', () {
-    final out = stripAnsi(
-      render(
-        (l) => l.info(
-          '← 200 GET https://api.example.com/users/42',
-          data: {
-            'status': 200,
-            'body': {'id': 42, 'name': 'Jane'},
-          },
-        ),
-      ).single,
+    final out = render(
+      (l) => l.info(
+        '← 200 GET https://api.example.com/users/42',
+        data: {
+          'status': 200,
+          'body': {'id': 42, 'name': 'Jane'},
+        },
+      ),
     );
     final lines = out.split('\n');
 
@@ -255,25 +241,21 @@ WHERE id = ?''',
   });
 
   test('a non-String nested map key renders the unencodable marker', () {
-    final out = stripAnsi(
-      render(
-        (l) => l.info(
-          'x',
-          data: {
-            'm': {1: 'a'},
-          },
-        ),
-      ).single,
+    final out = render(
+      (l) => l.info(
+        'x',
+        data: {
+          'm': {1: 'a'},
+        },
+      ),
     );
     check(out).contains('<unencodable: ');
   });
 
   test('rawDataLayers: const {} restores the gutter for Network', () {
-    final out = stripAnsi(
-      render(
-        (l) => l.info('x', data: {'k': 'v'}),
-        formatter: StructuredLogFormatter(rawDataLayers: const {}),
-      ).single,
+    final out = render(
+      (l) => l.info('x', data: {'k': 'v'}),
+      formatter: StructuredLogFormatter(rawDataLayers: const {}),
     );
 
     check(out).contains('Data: ');
@@ -284,15 +266,6 @@ WHERE id = ?''',
     }
   });
 
-  test('non-listed layer keeps the bordered Data rendering', () {
-    final out = stripAnsi(
-      render((l) => l.info('x', data: {'k': 'v'}), layer: .auth).single,
-    );
-
-    check(out).contains('Data: ');
-    check(out).not((it) => it.contains('Data ▼'));
-  });
-
   test('custom domain colors overlay, palette fills the rest', () {
     final formatter = StructuredLogFormatter(
       domainColors: const {'Payments': Ansi256.springGreen4_29},
@@ -300,9 +273,4 @@ WHERE id = ?''',
     check(formatter.domainColors['Payments']).equals(Ansi256.springGreen4_29);
     check(formatter.domainColors['Network']).equals(LogPalette.network);
   });
-}
-
-final class _ThrowsOnToString {
-  @override
-  String toString() => throw StateError('poison');
 }

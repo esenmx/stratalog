@@ -125,6 +125,29 @@ void main() {
     check(reporter.errors).length.equals(1);
   });
 
+  test('reportLevel: .warning reports warnings non-fatal, only wtf fatal', () {
+    final reporter = _FakeReporter();
+    loggerWith(CrashReporterWriter(reporter, reportLevel: .warning))
+      ..warning('slow')
+      ..error('boom')
+      ..wtf('dead');
+
+    check(reporter.errors.map((e) => e.$3)).deepEquals([false, false, true]);
+  });
+
+  test('breadcrumbLevel null gates the writer at reportLevel', () {
+    final reporter = _FakeReporter();
+    final writer = CrashReporterWriter(
+      reporter,
+      reportLevel: .warning,
+      breadcrumbLevel: null,
+    );
+    loggerWith(writer).warning('reported');
+
+    check(writer.minLogLevel).equals(.warning);
+    check(reporter.errors.map((e) => e.$2)).deepEquals(['[Auth] reported']);
+  });
+
   test('a throwing backend (even an Error) never propagates to the caller', () {
     final logger = loggerWith(CrashReporterWriter(_ThrowingReporter()));
     check(() => logger.error('boom')).returnsNormally();

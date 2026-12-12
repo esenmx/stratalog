@@ -23,12 +23,12 @@ const Set<String> defaultKeepKeys = {
 
 /// Shortens a scalar string for log display — head kept, dropped remainder
 /// noted as `…(+N chars)`. The single home for the truncation idiom every
-/// adapter used to copy-paste.
+/// adapter used to copy-paste. A `null` (or non-positive) [max] keeps [s].
 ///
 /// Won't sever a UTF-16 surrogate pair: a lone high surrogate at the cut
 /// renders as a replacement glyph, so the cut backs off one code unit.
-String clipString(String s, int max) {
-  if (s.length <= max || max <= 0) return s;
+String clipString(String s, int? max) {
+  if (max == null || s.length <= max || max <= 0) return s;
   var end = max;
   final last = s.codeUnitAt(end - 1);
   if (last >= 0xD800 && last <= 0xDBFF) end -= 1;
@@ -154,7 +154,7 @@ const int _defaultMaxArrayItems = 32;
 
 /// Elision budget shared by [ElidingFormatter] and `configureLogging`.
 final class ElisionConfig {
-  /// A budget; see [ElidingFormatter] for what each field caps.
+  /// A budget; each field says what it caps.
   const new({
     this.maxStringChars = _defaultMaxStringChars,
     this.maxArrayItems = _defaultMaxArrayItems,
@@ -212,41 +212,32 @@ final class ElidingFormatter extends ChirpFormatter {
   /// Elides `record.data` for [inner] using the given budget.
   new(
     this.inner, {
-    this.maxStringChars = _defaultMaxStringChars,
-    this.maxArrayItems = _defaultMaxArrayItems,
-    this.keepKeys = defaultKeepKeys,
+    int maxStringChars = _defaultMaxStringChars,
+    int maxArrayItems = _defaultMaxArrayItems,
+    Set<String> keepKeys = defaultKeepKeys,
     this.layerElision = const {},
-  }) : enabled = true;
+  }) : config = .new(
+         maxStringChars: maxStringChars,
+         maxArrayItems: maxArrayItems,
+         keepKeys: keepKeys,
+       );
 
   /// Wraps [inner] with the budget carried by [config] — including its
   /// [ElisionConfig.enabled] flag, so `.of(inner, ElisionConfig.none)`
   /// passes every unlisted layer verbatim.
-  new of(this.inner, ElisionConfig config, {this.layerElision = const {}})
-    : enabled = config.enabled,
-      maxStringChars = config.maxStringChars,
-      maxArrayItems = config.maxArrayItems,
-      keepKeys = config.keepKeys;
+  new of(this.inner, this.config, {this.layerElision = const {}});
 
   /// The formatter that renders the elided record.
   final ChirpFormatter inner;
 
-  /// Whether the instance budget elides at all; a [layerElision] entry
-  /// overrides this per layer in either direction.
-  final bool enabled;
+  /// Instance budget; a [layerElision] entry overrides it per layer in
+  /// either direction.
+  final ElisionConfig config;
 
   /// Budget overrides keyed by `record.loggerName`. A listed layer uses its
   /// own budget — or, with [ElisionConfig.none], passes verbatim; unlisted
-  /// layers fall back to the instance budget. See [defaultLayerElision].
+  /// layers fall back to [config]. See [defaultLayerElision].
   final Map<String, ElisionConfig> layerElision;
-
-  /// Per-leaf string cap passed to [clipString].
-  final int maxStringChars;
-
-  /// Lists longer than this keep their head plus a `…(+N more)` marker.
-  final int maxArrayItems;
-
-  /// Keys kept verbatim, exempt from every cap.
-  final Set<String> keepKeys;
 
   @override
   bool get requiresCallerInfo => inner.requiresCallerInfo;
@@ -256,8 +247,8 @@ final class ElidingFormatter extends ChirpFormatter {
 
   @override
   void format(LogRecord record, MessageBuffer buffer) {
-    final config = layerElision[record.loggerName];
-    if (record.data.isEmpty || !(config?.enabled ?? enabled)) {
+    final budget = layerElision[record.loggerName] ?? config;
+    if (record.data.isEmpty || !budget.enabled) {
       inner.format(record, buffer);
       return;
     }
@@ -265,9 +256,9 @@ final class ElidingFormatter extends ChirpFormatter {
       record.copyWith(
         data: elideData(
           record.data,
-          maxStringChars: config?.maxStringChars ?? maxStringChars,
-          maxArrayItems: config?.maxArrayItems ?? maxArrayItems,
-          keepKeys: config?.keepKeys ?? keepKeys,
+          maxStringChars: budget.maxStringChars,
+          maxArrayItems: budget.maxArrayItems,
+          keepKeys: budget.keepKeys,
         ),
       ),
       buffer,

@@ -4,10 +4,7 @@ import 'package:checks/checks.dart';
 import 'package:stratalog/redact.dart';
 import 'package:test/test.dart';
 
-final class _BrokenToString {
-  @override
-  String toString() => throw StateError('unprintable');
-}
+import 'fixtures.dart';
 
 void main() {
   group('normalizeRedactKey and isRedactedKey', () {
@@ -110,20 +107,15 @@ void main() {
       check('$rel').equals('/login');
     });
 
-    test('never splits UTF-16 surrogate pairs when clipping error lines', () {
-      // Place 😀 (2 UTF-16 code units) across index 255..256.
-      final text = '${'a' * 255}😀tail\nsecond line secret';
-      final scrubbed = scrubErrorLine(text);
-      check(scrubbed)
-        ..not((it) => it.contains('second line'))
-        ..not((it) => it.contains('\uFFFD'));
-      // Valid UTF-16 has no unpaired surrogates.
-      check(scrubbed.runes.toList()).isNotEmpty();
+    test('pre-cuts at 4096 without splitting a surrogate pair', () {
+      // 😀 spans indices 4095..4096; maxChars lets the pre-cut show through.
+      final scrubbed = scrubErrorLine('${'a' * 4095}😀tail', maxChars: 5000);
+      check(scrubbed).equals('a' * 4095);
     });
 
     test('describeErrorFirstLine strips URL queries and handles throwers', () {
-      check(describeErrorFirstLine(_BrokenToString()))
-          .equals('_BrokenToString');
+      check(describeErrorFirstLine(ThrowsOnToString()))
+          .equals('ThrowsOnToString');
       final err = StateError(
         'failed https://u:p@api.example.com/rpc?message=secret\ndump',
       );

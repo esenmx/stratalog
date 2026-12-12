@@ -55,3 +55,17 @@ Object? _snapshot(Object? value, Set<Object?> seen) {
       return value;
   }
 }
+
+/// JSON-safe stand-in for a data leaf no encoder takes as is — the one home
+/// of the sinks' fallback: a [TypedData] blob becomes a size marker, anything
+/// else its `toString()`, or `<unencodable: T>` when that throws.
+String jsonSafeLeaf(Object? v) {
+  if (v case final TypedData bytes) {
+    return '<${bytes.lengthInBytes}-byte blob elided>';
+  }
+  try {
+    return v.toString();
+  } on Object catch (_) {
+    return '<unencodable: ${v.runtimeType}>';
+  }
+}

@@ -16,5 +16,5 @@ export 'src/formatter.dart';
 export 'src/ide_writer.dart';
 export 'src/layers.dart';
 export 'src/palette.dart';
-export 'src/snapshot.dart';
+export 'src/snapshot.dart' show snapshotData;
 export 'src/vm_stream_writer.dart';

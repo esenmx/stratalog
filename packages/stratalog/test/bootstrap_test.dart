@@ -68,13 +68,6 @@ void main() {
     check(records.map((r) => '${r.message}')).deepEquals(['kept']);
   });
 
-  test('configureLogging runs repeatedly without throwing', () {
-    for (var i = 0; i < 3; i++) {
-      configureLogging();
-    }
-    check(Chirp.root.writers.whereType<VmStreamWriter>()).length.equals(1);
-  });
-
   test('console: replaces the default console writer instead of appending', () {
     final console = _StubWriter();
     configureLogging(console: console);
@@ -105,6 +98,18 @@ void main() {
     final tail = messages.sublist(messages.length - 2);
     check(tail).deepEquals(['first boot record', 'after reconfigure']);
     check(_lastSeq()).equals(firstSeq + 1);
+  });
+
+  test('domainColors reach the VmStreamWriter, so strata matches console', () {
+    configureLogging(
+      console: _StubWriter(),
+      domainColors: const {'Payments': Ansi256.springGreen4_29},
+    );
+    Chirp.root.child(name: 'Payments').info('paid');
+
+    final writer = Chirp.root.writers.whereType<VmStreamWriter>().single;
+    check(writer.history.last['color'])
+        .equals(LogPalette.hex(Ansi256.springGreen4_29));
   });
 
   test(

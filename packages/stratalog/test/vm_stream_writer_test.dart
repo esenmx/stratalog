@@ -7,34 +7,15 @@ import 'package:chirp/chirp.dart';
 import 'package:stratalog/stratalog.dart';
 import 'package:test/test.dart';
 
-LogRecord _record({
-  Object? message = 'm',
-  ChirpLogLevel level = .info,
-  String? loggerName,
-  Map<String, Object?>? data,
-  Object? error,
-  StackTrace? stackTrace,
-}) {
-  final at = DateTime.utc(2026, 1, 2, 3, 4, 5, 678);
-  return LogRecord(
-    message: message,
-    timestamp: at,
-    wallClock: at,
-    level: level,
-    loggerName: loggerName,
-    data: data,
-    error: error,
-    stackTrace: stackTrace,
-  );
-}
+import 'fixtures.dart';
 
 /// The `data` field [VmStreamWriter] produces for [data].
 Object? _encodedData(Map<String, Object?> data) =>
-    VmStreamWriter(post: (_) {}).toRecordJson(_record(data: data), 1)['data'];
+    VmStreamWriter(post: (_) {}).toRecordJson(record(data: data), 1)['data'];
 
 void main() {
   test('record schema v1 matches the shared contract fixture', () {
-    final record = _record(
+    final rec = record(
       message: '← 200 GET https://api.example.com/users/42',
       loggerName: 'Network',
       data: {
@@ -50,7 +31,7 @@ void main() {
     final fixture = File('../../tools/strata/testdata/record_v1.json')
         .readAsStringSync();
 
-    final json = VmStreamWriter(post: (_) {}).toRecordJson(record, 1);
+    final json = VmStreamWriter(post: (_) {}).toRecordJson(rec, 1);
 
     check(json).deepEquals(jsonDecode(fixture) as Map<String, Object?>);
     // Key order too, everywhere: strata renders payloads in wire order.
@@ -59,7 +40,7 @@ void main() {
 
   test('optional keys appear only when the record carries them', () {
     final json = VmStreamWriter(post: (_) {}).toRecordJson(
-      _record(
+      record(
         level: .error,
         error: StateError('boom'),
         stackTrace: .fromString('#0 main (a.dart:1:1)'),
@@ -86,13 +67,11 @@ void main() {
   });
 
   test('caller info omits empty method', () {
-    final record = LogRecord(
+    final rec = record(
       message: 'partial caller',
-      timestamp: .utc(2026),
-      wallClock: .utc(2026),
       caller: .fromString('#0      (package:app/boot.dart:12:3)'),
     );
-    final json = VmStreamWriter(post: (_) {}).toRecordJson(record, 1);
+    final json = VmStreamWriter(post: (_) {}).toRecordJson(rec, 1);
 
     check(json['file']).equals('boot');
     check(json['line']).equals(12);
@@ -104,7 +83,7 @@ void main() {
     LogLayer.app.info('live record');
     final live = Chirp.root.writers.whereType<VmStreamWriter>().single;
 
-    VmStreamWriter(post: (_) {}).write(_record(message: 'isolated test'));
+    VmStreamWriter(post: (_) {}).write(record(message: 'isolated test'));
 
     check(live.history.last['message']).equals('live record');
   });
@@ -128,7 +107,10 @@ void main() {
       'non-string keys': ({1: 'a'}, {'1': 'a'}),
       'set': ({'a'}, ['a']),
       'object': (const Duration(seconds: 1), '0:00:01.000000'),
-      'throwing toString': (_Bad(), '<unencodable: _Bad>'),
+      'throwing toString': (
+        ThrowsOnToString(),
+        '<unencodable: ThrowsOnToString>',
+      ),
     };
     for (final MapEntry(key: name, value: (input, expected)) in cases.entries) {
       test(name, () {
@@ -149,7 +131,7 @@ void main() {
   test('ring buffer keeps the newest capacity records, oldest first', () {
     final writer = VmStreamWriter(capacity: 3, post: (_) {});
     for (var i = 0; i < 5; i++) {
-      writer.write(_record(message: 'r$i'));
+      writer.write(record(message: 'r$i'));
     }
 
     check(writer.history.map((r) => r['seq'])).deepEquals([3, 4, 5]);
@@ -159,7 +141,7 @@ void main() {
 
   test('a non-positive capacity keeps no history but still posts', () {
     final posted = <Map<String, Object?>>[];
-    VmStreamWriter(capacity: -1, post: posted.add).write(_record());
+    VmStreamWriter(capacity: -1, post: posted.add).write(record());
 
     check(posted).length.equals(1);
   });
@@ -168,7 +150,7 @@ void main() {
     final posted = <Map<String, Object?>>[];
     final writer = VmStreamWriter(post: posted.add);
     for (var i = 0; i < 3; i++) {
-      writer.write(_record());
+      writer.write(record());
     }
 
     check(posted.map((r) => r['seq'])).deepEquals([1, 2, 3]);
@@ -183,9 +165,4 @@ void main() {
 
     check(later.single.message).equals('survives');
   });
-}
-
-final class _Bad {
-  @override
-  String toString() => throw StateError('no');
 }

@@ -168,6 +168,15 @@ final class const LogLayer(
     Map<String, Object?>? data,
   }) => _log(.wtf, message, error, stackTrace, data);
 
+  /// Logs a caught failure by Dart type — an [Exception] at `warning`,
+  /// anything else (an `Error`) at `error` — for taps that can't judge a
+  /// failure's nature (state observers). Callers that know it pick the level
+  /// by nature instead: a bug-grade [Exception] still logs via [error].
+  void failure(Object? message, Object error, StackTrace stackTrace) {
+    final expected = error is Exception;
+    _log(expected ? .warning : .error, message, error, stackTrace, null);
+  }
+
   void _log(
     ChirpLogLevel level,
     Object? message,
