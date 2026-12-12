@@ -114,45 +114,34 @@ const badgeText = "#11111b"
 // badgeFallback is Mocha subtext1, for a record with no parseable color.
 const badgeFallback = "#bac2de"
 
-// layerBadges are the built-in layers' Catppuccin Mocha badge colors, keyed
-// by lowercased name; stratalog's console badges use their nearest ANSI-256
-// pastels. Red, maroon, peach, pink, flamingo and rosewater stay with
-// severity.
-var layerBadges = map[string]string{
-	"app":       "#89b4fa", // blue
-	"state":     "#b4befe", // lavender
-	"route":     "#94e2d5", // teal
-	"ui":        "#cba6f7", // mauve
-	"network":   "#74c7ec", // sapphire
-	"storage":   "#f9e2af", // yellow
-	"auth":      "#a6e3a1", // green
-	"analytics": "#89dceb", // sky
-	"platform":  "#bac2de", // subtext1
+// builtInLayers are the built-in layers, keyed by lowercased name. badge is
+// the Catppuccin Mocha badge color; stratalog's console badges use their
+// nearest ANSI-256 pastels, and red, maroon, peach, pink, flamingo and
+// rosewater stay with severity. accents are stratalog's default colors,
+// current then pre-Catppuccin (4982ef3), so apps on either keep the badge.
+var builtInLayers = map[string]struct {
+	badge   string
+	accents []string
+}{
+	"app":       {"#89b4fa", []string{"#0087ff", "#0087af"}}, // blue
+	"state":     {"#b4befe", []string{"#5f87d7", "#0087ff"}}, // lavender
+	"route":     {"#94e2d5", []string{"#008787"}},            // teal
+	"ui":        {"#cba6f7", []string{"#875fff", "#d700ff"}}, // mauve
+	"network":   {"#74c7ec", []string{"#0087af", "#875fff"}}, // sapphire
+	"storage":   {"#f9e2af", []string{"#878700"}},            // yellow
+	"auth":      {"#a6e3a1", []string{"#5f8700", "#d75faf"}}, // green
+	"analytics": {"#89dceb", []string{"#0087d7", "#d700d7"}}, // sky
+	"platform":  {"#bac2de", []string{"#8a8a8a"}},            // subtext1
 }
 
 var badgeBase = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(badgeText))
-
-// stockAccents are the built-in layers' stratalog default colors, current
-// then pre-Catppuccin (4982ef3), so apps on either keep the Mocha badge.
-var stockAccents = map[string][]string{
-	"app":       {"#0087ff", "#0087af"},
-	"state":     {"#5f87d7", "#0087ff"},
-	"route":     {"#008787"},
-	"ui":        {"#875fff", "#d700ff"},
-	"network":   {"#0087af", "#875fff"},
-	"storage":   {"#878700"},
-	"auth":      {"#5f8700", "#d75faf"},
-	"analytics": {"#0087d7", "#d700d7"},
-	"platform":  {"#8a8a8a"},
-}
 
 // badgeStyle is the layer badge for layer with record color hex: the
 // built-in layer's Mocha color while hex is empty or a stock accent, else
 // [pastel] of the record color — stratalog's LogPalette.badgeFor rule.
 func badgeStyle(layer, hex string) lipgloss.Style {
-	key := strings.ToLower(layer)
-	if bg, ok := layerBadges[key]; ok && (hex == "" || slices.Contains(stockAccents[key], strings.ToLower(hex))) {
-		return badgeBase.Background(lipgloss.Color(bg))
+	if l, ok := builtInLayers[strings.ToLower(layer)]; ok && (hex == "" || slices.Contains(l.accents, strings.ToLower(hex))) {
+		return badgeBase.Background(lipgloss.Color(l.badge))
 	}
 	return badgeBase.Background(lipgloss.Color(pastel(hex)))
 }

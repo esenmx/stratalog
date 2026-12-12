@@ -1,66 +1,25 @@
 package vmservice
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 func TestPendingCallAnswersWhileRecordsGoUnread(t *testing.T) {
 	const n = 5
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.CloseNow() }()
-		ctx := r.Context()
-		send := func(v any) {
-			b, _ := json.Marshal(v)
-			_ = conn.Write(ctx, websocket.MessageText, b)
-		}
-		for {
-			_, b, err := conn.Read(ctx)
-			if err != nil {
-				return
+	url := serveRPC(t, func(c rpcCall) bool {
+		if c.Method == "getVM" {
+			// The app logs while the client waits on its getVM reply.
+			for seq := range int64(n) {
+				c.event("isolates/1", "main", wireRecordAt(seq+1, epoch, fmt.Sprintf("seq %d", seq+1)))
 			}
-			var req struct {
-				ID     string `json:"id"`
-				Method string `json:"method"`
-			}
-			_ = json.Unmarshal(b, &req)
-			if req.Method == "getVM" {
-				// The app logs while the client waits on its getVM reply.
-				for seq := range int64(n) {
-					send(map[string]any{"jsonrpc": "2.0", "method": "streamNotify", "params": map[string]any{
-						"streamId": StreamID,
-						"event": map[string]any{
-							"extensionKind": EventKind,
-							"isolate":       map[string]any{"id": "isolates/1", "name": "main"},
-							"extensionData": wireRecordAt(seq+1, epoch, fmt.Sprintf("seq %d", seq+1)),
-						},
-					}})
-				}
-			}
-			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"type": "Success", "isolates": []any{}}})
 		}
-	}))
-	t.Cleanup(srv.Close)
+		c.reply(map[string]any{"type": "Success", "isolates": []any{}})
+		return true
+	})
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	c, err := Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	ctx, _, c := dialFake(t, url, time.Second)
 	if err := c.Listen(ctx); err != nil {
 		t.Fatal(err)
 	}

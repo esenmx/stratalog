@@ -88,3 +88,48 @@ func TestConnectLoopReplaysACaptureFileOnce(t *testing.T) {
 		t.Errorf("sent %#v, want %#v", msgs, want)
 	}
 }
+
+func TestStreamReportsWhyTheConnectionEnded(t *testing.T) {
+	dead := deadWS(t)
+	rpcErr := serveVM(t, func(req vmReq) (map[string]any, vmEnd) {
+		return map[string]any{"error": map[string]any{"code": -32000, "message": "stream busy"}}, vmKeep
+	})
+	closing := fakeVMServer(t, []map[string]any{
+		{"not": "a record"},
+		{"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": "one"},
+	}, false)
+	closingWS, err := vmservice.Resolve(closing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcWS, err := vmservice.Resolve(rpcErr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		url           string
+		wantMalformed int64 // returned: this connection's own count
+		wantReason    string
+	}{
+		"unreachable app":                 {url: dead, wantReason: "app not reachable, retrying"},
+		"dropped connection":              {url: closingWS.Value, wantMalformed: 1, wantReason: "connection lost, retrying"},
+		"subscribing fails with an error": {url: rpcWS.Value, wantReason: "streamListen: vmservice: stream busy (code -32000)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const base = 7 // malformed events skipped on earlier connections
+			var msgs []tea.Msg
+			got := stream(t.Context(), tc.url, vmservice.NewDedup(), base, func(m tea.Msg) { msgs = append(msgs, m) })
+
+			if got != tc.wantMalformed {
+				t.Errorf("stream returned %d malformed, want %d", got, tc.wantMalformed)
+			}
+			if len(msgs) == 0 {
+				t.Fatal("stream sent nothing")
+			}
+			last := msgs[len(msgs)-1]
+			if want := ui.ConnMsg(ui.Disconnected, tc.wantReason, base+tc.wantMalformed); !reflect.DeepEqual(last, want) {
+				t.Errorf("last message = %#v, want %#v", last, want)
+			}
+		})
+	}
+}

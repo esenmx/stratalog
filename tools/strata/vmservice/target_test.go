@@ -1,6 +1,7 @@
 package vmservice
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -48,11 +49,7 @@ func TestResolveTarget(t *testing.T) {
 			arg := tc.arg
 			want := tc.want
 			if tc.file != "" {
-				fname := tc.filename
-				if fname == "" {
-					fname = ".flutter.vmservice"
-				}
-				arg = filepath.Join(t.TempDir(), fname)
+				arg = filepath.Join(t.TempDir(), cmp.Or(tc.filename, ".flutter.vmservice"))
 				if err := os.WriteFile(arg, []byte(tc.file), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -89,6 +86,23 @@ func TestResolveEnvFallbackWhenDefaultMissing(t *testing.T) {
 				t.Errorf("ResolveDefault = %+v, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolveDefaultPrefersAnExistingFileOverTheEnv(t *testing.T) {
+	file := filepath.Join(t.TempDir(), ".flutter.vmservice")
+	if err := os.WriteFile(file, []byte("ws://127.0.0.1:5000/file=/ws\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STRATA_TARGET", "ws://127.0.0.1:58888/s=/ws")
+	t.Setenv("VM_SERVICE_URI", "http://127.0.0.1:59999/tok=/")
+
+	got, err := ResolveDefault(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ws://127.0.0.1:5000/file=/ws"; got.Value != want {
+		t.Errorf("ResolveDefault = %q, want the file's %q", got.Value, want)
 	}
 }
 

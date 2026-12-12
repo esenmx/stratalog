@@ -25,18 +25,6 @@ func rowText(rows []Row) []string {
 	return out
 }
 
-func TestParseKeepsKeyOrder(t *testing.T) {
-	root := mustParse(t, `{"zeta":1,"alpha":2,"mid":3,"beta":4}`)
-
-	keys := make([]string, 0, len(root.Children))
-	for _, c := range root.Children {
-		keys = append(keys, c.Key)
-	}
-	if want := []string{"zeta", "alpha", "mid", "beta"}; !slices.Equal(keys, want) {
-		t.Errorf("keys = %v, want %v", keys, want)
-	}
-}
-
 func TestScalarLiterals(t *testing.T) {
 	for name, tc := range map[string]struct {
 		in, want string

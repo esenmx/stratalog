@@ -52,27 +52,20 @@ func TestUpDownMoveBetweenRecordsSkippingOpenBodies(t *testing.T) {
 }
 
 func TestOpeningTheBottomRecordScrollsItIntoView(t *testing.T) {
-	recs := numbered("filler %02d", 0, 30)
-	recs = append(recs, keyed(99, 3))
-	m := newModel(t, recs...) // following: rec 99 sits on the bottom line
-
-	send(m, key("l"))
-	if s := screen(m); !strings.Contains(s, "k00") || !strings.Contains(s, "k02") {
-		t.Errorf("→ on the bottom header left its keys below the screen:\n%s", s)
-	}
-	if header(t, m) != "rec 99" {
-		t.Error("→ moved the cursor off its header")
-	}
-}
-
-func TestExpandAllOnTheBottomRecordScrollsItIntoView(t *testing.T) {
-	recs := numbered("filler %02d", 0, 30)
-	recs = append(recs, keyed(99, 3))
-	m := newModel(t, recs...)
-
-	send(m, key("enter"))
-	if s := screen(m); !strings.Contains(s, "k02") || !strings.Contains(s, "v: 2") {
-		t.Errorf("Enter on the bottom header left its rows below the screen:\n%s", s)
+	for name, tc := range map[string]struct{ key, last, want string }{
+		"l":     {"l", "k02", "k00"},
+		"enter": {"enter", "k02", "v: 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newModel(t, append(numbered("filler %02d", 0, 30), keyed(99, 3))...) // following: rec 99 sits on the bottom line
+			send(m, key(tc.key))
+			if s := screen(m); !strings.Contains(s, tc.want) || !strings.Contains(s, tc.last) {
+				t.Errorf("%s on the bottom header left its rows below the screen:\n%s", tc.key, s)
+			}
+			if header(t, m) != "rec 99" {
+				t.Errorf("%s moved the cursor off its header", tc.key)
+			}
+		})
 	}
 }
 
@@ -147,10 +140,7 @@ func TestPageUpFromInsideARecordShowsAllOfThePreviousRecord(t *testing.T) {
 }
 
 func TestPagingFromAHeaderLandsOnHeaders(t *testing.T) {
-	recs := make([]record.Record, 12)
-	for i := range recs {
-		recs[i] = keyed(int64(i+1), 2)
-	}
+	recs := lo.Times(12, func(i int) record.Record { return keyed(int64(i+1), 2) })
 	m := newModel(t, recs...)
 	send(m, key("E"), key("g"))
 	for _, k := range []string{"pgdown", "pgdown", "pgup", "pgup"} {
@@ -160,10 +150,7 @@ func TestPagingFromAHeaderLandsOnHeaders(t *testing.T) {
 }
 
 func TestWheelNeverParksTheCursorInsideAnUnenteredRecord(t *testing.T) {
-	recs := make([]record.Record, 8)
-	for i := range recs {
-		recs[i] = keyed(int64(i+1), 4)
-	}
+	recs := lo.Times(8, func(i int) record.Record { return keyed(int64(i+1), 4) })
 	m := newModel(t, recs...)
 	send(m, key("E"), key("g"))
 	for range 10 {
@@ -328,9 +315,7 @@ func TestFilteringKeepsAScrolledRecordBodyInPlace(t *testing.T) {
 		t.Fatalf("setup: cursor=%d offset=%d, want rec 99's header above the screen", m.cursor, m.offset)
 	}
 	before := screen(m)
-	send(m, key("/"))
-	send(m, typed("rec 99")...)
-	send(m, key("enter"))
+	send(m, filterBy("rec 99")...)
 	after := screen(m)
 	for _, k := range []string{"k05", "k06", "k07", "k08"} {
 		if strings.Contains(before, k) && !strings.Contains(after, k) {

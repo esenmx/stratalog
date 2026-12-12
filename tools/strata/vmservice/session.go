@@ -1,6 +1,7 @@
 package vmservice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -76,17 +77,10 @@ func (d *Dedup) ObserveVM(vm VMInfo) {
 	}
 }
 
-// Live records a live record: keep is false for one already seen, and
-// restarted marks a new app session.
-func (d *Dedup) Live(r record.Record) (keep, restarted bool) { return d.observe(r) }
-
-// History records a history record, by the same rules as [Dedup.Live].
-func (d *Dedup) History(r record.Record) (keep, restarted bool) { return d.observe(r) }
-
-func (d *Dedup) observe(r record.Record) (keep, restarted bool) {
-	if r.IsolateName == "" {
-		r.IsolateName = d.names[r.IsolateID]
-	}
+// Observe records r, live or from history alike: keep is false for one
+// already seen, and restarted marks a new app session.
+func (d *Dedup) Observe(r record.Record) (keep, restarted bool) {
+	r.IsolateName = cmp.Or(r.IsolateName, d.names[r.IsolateID])
 	isMain := r.IsolateName == "" || r.IsolateName == "main"
 
 	if d.pendingReset {
@@ -210,7 +204,7 @@ func Snapshot(ctx context.Context, c *Client) ([]Item, error) {
 	merged := mergeIsolateSlices(lo.Map(withHist, func(iso IsolateInfo, _ int) string { return iso.ID }), byIso)
 	out := make([]Item, 0, len(merged))
 	for _, r := range merged {
-		if keep, restarted := d.History(r); keep {
+		if keep, restarted := d.Observe(r); keep {
 			out = append(out, Item{Rec: r, Restarted: restarted})
 		}
 	}
@@ -307,30 +301,24 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		return r
 	}
 
-	emitRecord := func(r record.Record, isHist bool) {
+	emitRecord := func(r record.Record) {
 		r = stamp(r)
-		var keep, restarted bool
-		if isHist {
-			keep, restarted = d.History(r)
-		} else {
-			keep, restarted = d.Live(r)
-		}
-		if keep {
+		if keep, restarted := d.Observe(r); keep {
 			emit(Item{Rec: r, Restarted: restarted})
 		}
 	}
 
-	flushIsolate := func(isoID string, hist []record.Record) {
+	// combine releases an isolate's held live records around its history,
+	// in exact per-isolate sequence order.
+	combine := func(isoID string, hist []record.Record) []record.Record {
 		before, after := splitHeld(heldByIso[isoID], hist)
 		delete(heldByIso, isoID)
-		for _, r := range before {
-			emitRecord(r, false)
-		}
-		for _, r := range hist {
-			emitRecord(r, true)
-		}
-		for _, r := range after {
-			emitRecord(r, false)
+		return slices.Concat(before, hist, after)
+	}
+
+	flushIsolate := func(isoID string, hist []record.Record) {
+		for _, r := range combine(isoID, hist) {
+			emitRecord(r)
 		}
 	}
 
@@ -342,18 +330,11 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		streams := map[string][]record.Record{}
 		order := initOrder
 		for _, isoID := range order {
-			hist := initHist[isoID]
-			before, after := splitHeld(heldByIso[isoID], hist)
-			delete(heldByIso, isoID)
-			combined := make([]record.Record, 0, len(before)+len(hist)+len(after))
-			combined = append(combined, before...)
-			combined = append(combined, hist...)
-			combined = append(combined, after...)
-			streams[isoID] = combined
+			streams[isoID] = combine(isoID, initHist[isoID])
 		}
 		clear(initHist)
 		for _, r := range mergeIsolateSlices(order, streams) {
-			emitRecord(r, true)
+			emitRecord(r)
 		}
 	}
 
@@ -417,9 +398,12 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 			if initInflight > 0 || pendingIso[r.IsolateID] {
 				heldByIso[r.IsolateID] = append(heldByIso[r.IsolateID], r)
 			} else {
-				emitRecord(r, false)
+				emitRecord(r)
 			}
 			release()
+		// FIXME(P3, vmservice): after cancel, this select can still take a
+		// cancelled fetch's result and emit it (rare flake in
+		// TestPausedWorkerIsolateDoesNotStallMainLive under -race).
 		case res := <-results:
 			parked = append(parked, res)
 			release()

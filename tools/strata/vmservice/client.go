@@ -1,6 +1,7 @@
 package vmservice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -262,13 +263,9 @@ func (c *Client) InspectVM(ctx context.Context) (VMInfo, error) {
 			out.skipped = append(out.skipped, fmt.Errorf("isolate %s (%s): getIsolate: %w", iso.Name, iso.ID, err))
 			continue
 		}
-		name := detail.Name
-		if name == "" {
-			name = iso.Name
-		}
 		out.Isolates = append(out.Isolates, IsolateInfo{
 			ID:         iso.ID,
-			Name:       name,
+			Name:       cmp.Or(detail.Name, iso.Name),
 			HasHistory: slices.Contains(detail.ExtensionRPCs, HistoryExtension),
 		})
 	}
@@ -301,9 +298,7 @@ func (c *Client) history(ctx context.Context, isolateID, isolateName string) ([]
 			return record.Record{}, false
 		}
 		r.IsolateID = isolateID
-		if r.IsolateName == "" {
-			r.IsolateName = isolateName
-		}
+		r.IsolateName = cmp.Or(r.IsolateName, isolateName)
 		return r, true
 	}), liveBefore, nil
 }
@@ -356,9 +351,7 @@ func (c *Client) read() {
 				continue
 			}
 			r.IsolateID = env.Params.Event.Isolate.ID
-			if r.IsolateName == "" {
-				r.IsolateName = env.Params.Event.Isolate.Name
-			}
+			r.IsolateName = cmp.Or(r.IsolateName, env.Params.Event.Isolate.Name)
 			select {
 			case c.live <- r:
 				passed++

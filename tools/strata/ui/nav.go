@@ -66,9 +66,7 @@ func (m *Model) snapToRecord() {
 // reveal scrolls the cursor's record into view after it opens or the cursor
 // jumps to it: as much of its tail as fits, never its header off the top.
 func (m *Model) reveal() {
-	if m.dirty {
-		m.rebuild()
-	}
+	m.flush()
 	if len(m.rows) == 0 {
 		return
 	}
@@ -155,9 +153,7 @@ func (m *Model) enterTall(i int, fromBelow bool) {
 // upward line by line — a tall last row takes the cursor at its last
 // screenful.
 func (m *Model) landFromBelow() {
-	if m.dirty {
-		m.rebuild()
-	}
+	m.flush()
 	end := m.recordEnd(m.cursor)
 	switch start := m.fitting(end, -1, m.cursor); {
 	case start == m.cursor:
@@ -279,9 +275,7 @@ func (m *Model) shallow() {
 // foldRows returns the foldable nodes on e's visible rows whose Open equals
 // open, at the deepest such depth when open, the shallowest when closed.
 func (m *Model) foldRows(e *Entry, open bool) []*tree.Node {
-	if m.dirty {
-		m.rebuild()
-	}
+	m.flush()
 	var out []*tree.Node
 	depth := 0
 	for i := m.cursor + 1; i < len(m.rows) && m.rows[i].entry == e; i++ {
@@ -308,9 +302,7 @@ func (m *Model) expandable(i int) bool {
 // jumpExpandable moves the cursor to the next (dir 1) or previous (-1)
 // expandable visible row, record header or nested node alike.
 func (m *Model) jumpExpandable(dir int) {
-	if m.dirty {
-		m.rebuild()
-	}
+	m.flush()
 	for i := m.cursor + dir; i >= 0 && i < len(m.rows); i += dir {
 		if m.expandable(i) {
 			m.land(i)
@@ -342,9 +334,7 @@ func (m *Model) within(j, i int) bool {
 // descend moves the cursor from an open row into what it holds: the first
 // expandable row beneath it, else its first row. It reports whether it moved.
 func (m *Model) descend() bool {
-	if m.dirty {
-		m.rebuild()
-	}
+	m.flush()
 	i := m.cursor
 	if i+1 >= len(m.rows) || !m.within(i+1, i) {
 		return false

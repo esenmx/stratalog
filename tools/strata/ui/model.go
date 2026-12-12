@@ -613,9 +613,7 @@ func (m *Model) toEnd() {
 		m.follow = true
 		return
 	}
-	if m.dirty {
-		m.rebuild()
-	}
+	m.flush()
 	m.land(m.lastHeader())
 }
 
@@ -986,6 +984,13 @@ func (m *Model) cursorID() (rowID, bool) {
 	return id, true
 }
 
+// flush rebuilds the rows when an edit has left them stale.
+func (m *Model) flush() {
+	if m.dirty {
+		m.rebuild()
+	}
+}
+
 func (m *Model) rebuild() {
 	var at *anchor
 	if !m.follow {
@@ -1064,9 +1069,7 @@ func (m *Model) relocateAnchor(at anchor) int {
 
 // settle rebuilds pending rows, applies follow and keeps the cursor on screen.
 func (m *Model) settle() {
-	if m.dirty {
-		m.rebuild()
-	}
+	m.flush()
 	if m.follow {
 		m.cursor = m.lastHeader()
 		if last := len(m.rows) - 1; last > m.cursor && m.tall(last) {
@@ -1571,11 +1574,11 @@ func (m *Model) renderRow(i int) string {
 	case rowErrorText:
 		return gutter + indent + "  " + m.highlight(r.text, m.th.err)
 	case rowStackLabel:
-		return gutter + indent + marker(r.node) + m.th.err.Render(r.text) + closedSummary(r.node)
+		return gutter + indent + marker(r.node.Foldable(), r.node.Open) + m.th.err.Render(r.text) + closedSummary(r.node)
 	case rowStackLine:
 		return gutter + indent + "    " + m.highlight(r.text, dimStyle)
 	case rowNode:
-		return gutter + indent + strings.Repeat("  ", r.depth) + marker(r.node) + m.nodeLabel(r) + m.nodeValue(r.node)
+		return gutter + indent + strings.Repeat("  ", r.depth) + marker(r.node.Foldable(), r.node.Open) + m.nodeLabel(r) + m.nodeValue(r.node)
 	case rowScalarLine:
 		return gutter + indent + strings.Repeat("  ", r.depth) + "  " + m.highlight(r.text, m.th.str)
 	}
@@ -1584,13 +1587,6 @@ func (m *Model) renderRow(i int) string {
 
 func (m *Model) renderHeader(e *Entry) string {
 	r := e.Rec
-	mark := "  "
-	if e.openable() {
-		mark = "▸ "
-		if e.Open {
-			mark = "▾ "
-		}
-	}
 	badge := badgeStyle(r.Layer, r.Color)
 	isoTag := ""
 	if r.IsolateName != "" && r.IsolateName != "main" {
@@ -1609,15 +1605,16 @@ func (m *Model) renderHeader(e *Entry) string {
 			tail += "  " + dimStyle.Render(prev)
 		}
 	}
-	return mark + badge.Render(" "+termsafe.Line(r.Layer)+" ") + isoTag + " " + level + " " +
+	return marker(e.openable(), e.Open) + badge.Render(" "+termsafe.Line(r.Layer)+" ") + isoTag + " " + level + " " +
 		dimStyle.Render(r.Time.Local().Format("15:04:05.000")) + " " + msg + tail
 }
 
-func marker(n *tree.Node) string {
+// marker is a header or tree row's disclosure glyph: ▾ open, ▸ closed.
+func marker(foldable, open bool) string {
 	switch {
-	case !n.Foldable():
+	case !foldable:
 		return "  "
-	case n.Open:
+	case open:
 		return "▾ "
 	default:
 		return "▸ "

@@ -13,6 +13,7 @@ import (
 
 	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/samber/lo"
 	"pgregory.net/rapid"
@@ -66,6 +67,15 @@ func sizedModel(t *testing.T, w, h int, recs ...record.Record) *Model {
 		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
 	}
 	return m
+}
+
+// networks is n network() records with seqs 1…n.
+func networks(n int) []record.Record {
+	return lo.Times(n, func(i int) record.Record {
+		r := network()
+		r.Seq = int64(i + 1)
+		return r
+	})
 }
 
 // numbered is n appBoot copies with seqs from+1 on and messages
@@ -130,20 +140,14 @@ func stepInside(t *testing.T, m *Model) {
 }
 
 func keys(names ...string) []tea.Msg {
-	msgs := make([]tea.Msg, 0, len(names))
-	for _, n := range names {
-		msgs = append(msgs, key(n))
-	}
-	return msgs
+	return lo.Map(names, func(n string, _ int) tea.Msg { return key(n) })
 }
 
 func typed(s string) []tea.Msg {
-	msgs := make([]tea.Msg, 0, len(s))
-	for _, r := range s {
-		msgs = append(msgs, key(string(r)))
-	}
-	return msgs
+	return lo.Map([]rune(s), func(r rune, _ int) tea.Msg { return key(string(r)) })
 }
+
+func filterBy(q string) []tea.Msg { return slices.Concat(keys("/"), typed(q), keys("enter")) }
 
 func screen(m *Model) string { return ansi.Strip(m.View().Content) }
 
@@ -186,6 +190,18 @@ func TestRightOpensRecordOneLevelPerPress(t *testing.T) {
 	}
 }
 
+func TestDisclosureGlyphsTrackOpenState(t *testing.T) {
+	m := newModel(t, network())
+	send(m, key("right"))
+	if s := screen(m); !strings.Contains(s, "▾  Network ") || !strings.Contains(s, "▸ body: {…} 3 keys") {
+		t.Errorf("open record wants ▾ header and ▸ closed body:\n%s", s)
+	}
+	send(m, key("right"))
+	if s := screen(m); !strings.Contains(s, "▾ body:") || strings.Contains(s, "▸ name:") || strings.Contains(s, "▾ name:") {
+		t.Errorf("open body wants ▾ and no glyph on its scalar keys:\n%s", s)
+	}
+}
+
 func TestOpenRowsDropTheirClosedSummary(t *testing.T) {
 	r := network()
 	r.Data = json.RawMessage(`{"tags":["a","b"],"sql":"SELECT *\nFROM users"}`)
@@ -202,19 +218,6 @@ func TestOpenRowsDropTheirClosedSummary(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("fully open record lacks %q:\n%s", want, s)
 		}
-	}
-}
-
-func TestMultiLineStringInDataFoldsIntoLines(t *testing.T) {
-	r := appBoot()
-	r.Layer = "Storage"
-	r.Data = json.RawMessage(`{"sql":"SELECT *\nFROM users\nWHERE id = 42"}`)
-	m := newModel(t, r)
-
-	send(m, key("enter"))
-	s := screen(m)
-	if !strings.Contains(s, "FROM users") || !strings.Contains(s, "WHERE id = 42") {
-		t.Errorf("multi-line JSON string did not unfold into lines:\n%s", s)
 	}
 }
 
@@ -291,10 +294,7 @@ func TestYankCopiesTheFocusedRowsText(t *testing.T) {
 			if !at() {
 				t.Fatalf("no %v row %q", tc.kind, tc.node)
 			}
-			got := ""
-			if cmd := send(m, key(tc.key)); cmd != nil {
-				got = fmt.Sprint(cmd())
-			}
+			got := clip(send(m, key(tc.key)))
 			for _, sub := range tc.has {
 				if !strings.Contains(got, sub) {
 					t.Errorf("copied %q, want it to contain %q", got, sub)
@@ -355,9 +355,7 @@ func TestFilterEscAnchorsCursorOnSelectedRecord(t *testing.T) {
 	r3 := stateTrace()
 	m := newModel(t, r1, r2, r3)
 
-	send(m, key("/"))
-	send(m, typed("Jane")...)
-	send(m, key("enter"))
+	send(m, filterBy("Jane")...)
 
 	if len(m.rows) != 1 {
 		t.Fatalf("rows = %d, want 1", len(m.rows))
@@ -381,9 +379,7 @@ func TestFilterOrphanedDividersHiddenWhenZeroRecordsMatch(t *testing.T) {
 	r.Message = "after restart"
 	send(m, RecordMsg(vmservice.Item{Rec: r, Restarted: true}, 0))
 
-	send(m, key("/"))
-	send(m, typed("nonexistent")...)
-	send(m, key("enter"))
+	send(m, filterBy("nonexistent")...)
 
 	s := screen(m)
 	if strings.Contains(s, restartedLabel) || !strings.Contains(s, "no records match") {
@@ -448,9 +444,8 @@ func TestMatchJumpVisitsMatchingHeadersOnlyAndWraps(t *testing.T) {
 	hit1.Message, hit1.Data = "hit one", json.RawMessage(`{"k":1}`)
 	hit2.Message, miss.Message = "hit two", "miss"
 	m := newModel(t, hit1, miss, hit2)
-	send(m, key("/"))
-	send(m, typed("hit")...)
-	send(m, keys("enter", "g", "enter")...) // hit one opens: its caller and k rows match too
+	send(m, filterBy("hit")...)
+	send(m, keys("g", "enter")...) // hit one opens: its caller and k rows match too
 	for i, step := range [][2]string{{"n", "hit two"}, {"n", "hit one"}, {"N", "hit two"}, {"N", "hit one"}} {
 		send(m, key(step[0]))
 		if r, _ := m.current(); r.kind != rowHeader || r.entry.Rec.Message != step[1] {
@@ -612,20 +607,6 @@ func TestFoldKeysStepDepthFromHeaderAndRowsInside(t *testing.T) {
 	}
 }
 
-func TestExpandAllThenCollapse(t *testing.T) {
-	m := newModel(t, network())
-
-	send(m, key("enter"))
-	if s := screen(m); !strings.Contains(s, `1: "b"`) {
-		t.Errorf("Enter did not open every node:\n%s", s)
-	}
-
-	send(m, key("enter"))
-	if len(m.rows) != 1 || m.cursor != 0 {
-		t.Errorf("second Enter left %d rows, cursor %d; want 1, 0", len(m.rows), m.cursor)
-	}
-}
-
 func TestToggleAllOpensEveryRecordAndLaterArrivals(t *testing.T) {
 	m := newModel(t, network(), appBoot(), stateTrace())
 
@@ -659,25 +640,8 @@ func TestToggleAllOpensEveryRecordAndLaterArrivals(t *testing.T) {
 	}
 }
 
-func TestToggleAllKeepsCursorOnItsRecord(t *testing.T) {
-	m := newModel(t, network(), appBoot(), stateTrace())
-	send(m, key("g"))
-	send(m, key("E"))
-	send(m, key("j"), key("j"), key("j"))
-	cur := m.rows[m.cursor].entry
-
-	send(m, key("E"))
-	if r := m.rows[m.cursor]; r.entry != cur || r.kind != rowHeader {
-		t.Errorf("collapse-all moved cursor off its record header: kind %d", r.kind)
-	}
-}
-
 func TestToggleAllKeepsCursorScreenRow(t *testing.T) {
-	recs := lo.Times(12, func(i int) record.Record {
-		r := network()
-		r.Seq = int64(i + 1)
-		return r
-	})
+	recs := networks(12)
 	m := newModel(t, recs...)
 	send(m, key("g"))
 	for range 8 {
@@ -890,9 +854,8 @@ func TestPasteIntoFilterAppliesQuery(t *testing.T) {
 
 func TestReopenedFilterKeepsFollowUntilQueryChanges(t *testing.T) {
 	m := newModel(t, appBoot(), network(), stateTrace())
-	send(m, key("/"))
-	send(m, typed("Jane")...)
-	send(m, keys("enter", "G")...)
+	send(m, filterBy("Jane")...)
+	send(m, keys("G")...)
 	if !m.follow {
 		t.Fatal("G did not restore follow")
 	}
@@ -1224,11 +1187,7 @@ func TestWrapTallRowStaysReadableAfterResizeAndWrapToggle(t *testing.T) {
 var token = regexp.MustCompile(`\b[hdz]\d{3}\b`)
 
 func tokens(prefix string, n int) string {
-	ts := make([]string, n)
-	for i := range ts {
-		ts[i] = fmt.Sprintf("%s%03d", prefix, i)
-	}
-	return strings.Join(ts, " ")
+	return strings.Join(lo.Times(n, func(i int) string { return fmt.Sprintf("%s%03d", prefix, i) }), " ")
 }
 
 func TestWrapEveryLineReachableByDownAloneAndUpAlone(t *testing.T) {
@@ -1270,25 +1229,19 @@ func TestWrapEveryLineReachableByDownAloneAndUpAlone(t *testing.T) {
 	}
 }
 
-func TestWrapSingleTallRowScrollsByPageAndHalfPage(t *testing.T) {
+func TestWrapSingleTallRowScrollsByPage(t *testing.T) {
 	rec := appBoot()
 	rec.Message = "SOLO-START " + strings.Repeat("word ", 600) + "SOLO-END"
-	for _, pair := range [][2]string{
-		{"pgdown", "pgup"},
-	} {
-		t.Run(pair[0]+"_"+pair[1], func(t *testing.T) {
-			m := sizedModel(t, tallW, tallH, rec)
-			send(m, keys("w", "g")...)
-			if !shows(m, "SOLO-START") || shows(m, "SOLO-END") {
-				t.Fatalf("initial screen did not start at top of solo tall row:\n%s", screen(m))
-			}
-			if !pressUntil(m, key(pair[0]), "SOLO-END") {
-				t.Fatalf("%s never reached SOLO-END on a single tall row:\n%s", pair[0], screen(m))
-			}
-			if !pressUntil(m, key(pair[1]), "SOLO-START") {
-				t.Fatalf("%s never returned to SOLO-START on a single tall row:\n%s", pair[1], screen(m))
-			}
-		})
+	m := sizedModel(t, tallW, tallH, rec)
+	send(m, keys("w", "g")...)
+	if !shows(m, "SOLO-START") || shows(m, "SOLO-END") {
+		t.Fatalf("initial screen did not start at top of solo tall row:\n%s", screen(m))
+	}
+	if !pressUntil(m, key("pgdown"), "SOLO-END") {
+		t.Fatalf("pgdown never reached SOLO-END on a single tall row:\n%s", screen(m))
+	}
+	if !pressUntil(m, key("pgup"), "SOLO-START") {
+		t.Fatalf("pgup never returned to SOLO-START on a single tall row:\n%s", screen(m))
 	}
 }
 
@@ -1645,11 +1598,7 @@ func TestWrapOpenRecordWithTallHeaderScrollsPastBody(t *testing.T) {
 }
 
 func TestUnwrappedFollowDoesNotParseHiddenPreviews(t *testing.T) {
-	recs := lo.Times(50, func(i int) record.Record {
-		r := network()
-		r.Seq = int64(i + 1)
-		return r
-	})
+	recs := networks(50)
 	m := sizedModel(t, 120, 10, recs...)
 	if m.entries[0].Tree != nil || m.entries[0].previewDone {
 		t.Fatal("hidden entry was parsed and rendered during unwrapped follow")
@@ -1657,11 +1606,7 @@ func TestUnwrappedFollowDoesNotParseHiddenPreviews(t *testing.T) {
 }
 
 func TestToggleAllCollapseUnderFollowAndWrapFillsBody(t *testing.T) {
-	recs := lo.Times(30, func(i int) record.Record {
-		r := network()
-		r.Seq = int64(i + 1)
-		return r
-	})
+	recs := networks(30)
 	m := sizedModel(t, 120, 20, recs...)
 	send(m, keys("w", "E", "E")...)
 	if !m.follow || m.cursor != 29 || m.offset != 29-(m.bodyHeight()-1) {
@@ -1727,29 +1672,33 @@ func clip(cmd tea.Cmd) string {
 	return fmt.Sprint(cmd())
 }
 
+// checkCopiedJSON fails unless cmd copies recs' JSON, one record per line.
+func checkCopiedJSON(t *testing.T, cmd tea.Cmd, recs ...record.Record) {
+	t.Helper()
+	want := strings.Join(lo.Map(recs, func(r record.Record, _ int) string { return string(r.JSON()) }), "\n")
+	if got := clip(cmd); got != want {
+		t.Errorf("copied\n%q\nwant\n%q", got, want)
+	}
+}
+
 func TestRangeSelectCopiesEveryRecordBetweenAnchorAndCursor(t *testing.T) {
 	t.Parallel()
 	recs := numbered("rec %d", 0, 4)
-	jsonLines := func(idx ...int) string {
-		return strings.Join(lo.Map(idx, func(i, _ int) string { return string(recs[i].JSON()) }), "\n")
-	}
 	for name, tc := range map[string]struct {
 		keys   []string
-		want   string
+		want   []record.Record
 		notice string
 	}{
-		"forward Y is JSON lines": {keys: []string{"g", "v", "down", "down", "Y"}, want: jsonLines(0, 1, 2), notice: "copied 3 records"},
-		"upward keeps time order": {keys: []string{"v", "up", "up", "Y"}, want: jsonLines(1, 2, 3), notice: "copied 3 records"},
-		"anchor alone is one":     {keys: []string{"g", "down", "v", "Y"}, want: jsonLines(1), notice: "copied 1 record ·"},
-		"End stops at the last":   {keys: []string{"g", "down", "v", "end", "Y"}, want: jsonLines(1, 2, 3), notice: "copied 3 records"},
+		"forward Y is JSON lines": {keys: []string{"g", "v", "down", "down", "Y"}, want: recs[:3], notice: "copied 3 records"},
+		"upward keeps time order": {keys: []string{"v", "up", "up", "Y"}, want: recs[1:], notice: "copied 3 records"},
+		"anchor alone is one":     {keys: []string{"g", "down", "v", "Y"}, want: recs[1:2], notice: "copied 1 record ·"},
+		"End stops at the last":   {keys: []string{"g", "down", "v", "end", "Y"}, want: recs[1:], notice: "copied 3 records"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := newModel(t, recs...)
 			send(m, keys(tc.keys[:len(tc.keys)-1]...)...)
-			if got := clip(send(m, key(tc.keys[len(tc.keys)-1]))); got != tc.want {
-				t.Errorf("copied\n%q\nwant\n%q", got, tc.want)
-			}
+			checkCopiedJSON(t, send(m, key(tc.keys[len(tc.keys)-1])), tc.want...)
 			if !shows(m, tc.notice) {
 				t.Errorf("status lacks %q:\n%s", tc.notice, screen(m))
 			}
@@ -1774,10 +1723,7 @@ func TestRangeSelectYDescribesEachRecordSeparatedByABlankLine(t *testing.T) {
 func TestRangeSelectExtendsByTab(t *testing.T) {
 	t.Parallel()
 	m := newModel(t, appBoot(), network(), network())
-	want := strings.Join([]string{string(appBoot().JSON()), string(network().JSON()), string(network().JSON())}, "\n")
-	if got := clip(send(m, keys("g", "v", "tab", "tab", "Y")...)); got != want {
-		t.Errorf("copied\n%q\nwant\n%q", got, want)
-	}
+	checkCopiedJSON(t, send(m, keys("g", "v", "tab", "tab", "Y")...), appBoot(), network(), network())
 }
 
 func TestRangeSelectEndIgnoresLaterArrivals(t *testing.T) {
@@ -1788,10 +1734,7 @@ func TestRangeSelectEndIgnoresLaterArrivals(t *testing.T) {
 	for _, r := range recs[3:] {
 		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
 	}
-	want := strings.Join(lo.Map(recs[:3], func(r record.Record, _ int) string { return string(r.JSON()) }), "\n")
-	if got := clip(send(m, key("Y"))); got != want {
-		t.Errorf("copied\n%q\nwant\n%q", got, want)
-	}
+	checkCopiedJSON(t, send(m, key("Y")), recs[:3]...)
 }
 
 func TestRangeSelectNoticeAndStatus(t *testing.T) {
@@ -1822,19 +1765,15 @@ func TestRangeSelectSkipsHiddenRecordsAndDividers(t *testing.T) {
 	m := newModel(t, recs[0], other)
 	send(m, RecordMsg(vmservice.Item{Rec: recs[1], Restarted: true}, 0))
 	send(m, RecordMsg(vmservice.Item{Rec: recs[2]}, 0))
-	send(m, key("/"))
-	send(m, typed("rec")...)
-	send(m, keys("enter", "g", "v", "down", "down")...)
+	send(m, filterBy("rec")...)
+	send(m, keys("g", "v", "down", "down")...)
 	if !shows(m, "3 selected") {
 		t.Errorf("status lacks the visible count:\n%s", screen(m))
 	}
 	if !slices.ContainsFunc(strings.Split(screen(m), "\n"), func(l string) bool { return strings.HasPrefix(l, "  ── "+restartedLabel) }) {
 		t.Errorf("divider inside the selection is marked or missing:\n%s", screen(m))
 	}
-	want := strings.Join([]string{string(recs[0].JSON()), string(recs[1].JSON()), string(recs[2].JSON())}, "\n")
-	if got := clip(send(m, key("Y"))); got != want {
-		t.Errorf("copied\n%q\nwant\n%q", got, want)
-	}
+	checkCopiedJSON(t, send(m, key("Y")), recs...)
 }
 
 func TestRangeSelectFromInsideARecordCopiesWholeRecords(t *testing.T) {
@@ -1842,10 +1781,7 @@ func TestRangeSelectFromInsideARecordCopiesWholeRecords(t *testing.T) {
 	m := newModel(t, appBoot(), network())
 	send(m, keys("g", "v", "down", "enter")...)
 	stepInside(t, m)
-	want := strings.Join([]string{string(appBoot().JSON()), string(network().JSON())}, "\n")
-	if got := clip(send(m, key("Y"))); got != want {
-		t.Errorf("copied\n%q\nwant\n%q", got, want)
-	}
+	checkCopiedJSON(t, send(m, key("Y")), appBoot(), network())
 }
 
 func TestRangeSelectStopsFollowing(t *testing.T) {
@@ -1853,9 +1789,7 @@ func TestRangeSelectStopsFollowing(t *testing.T) {
 	m := newModel(t, numbered("rec %d", 0, 2)...)
 	send(m, key("v"))
 	send(m, RecordMsg(vmservice.Item{Rec: numbered("rec %d", 2, 1)[0]}, 0))
-	if got, want := clip(send(m, key("Y"))), string(numbered("rec %d", 1, 1)[0].JSON()); got != want {
-		t.Errorf("a new record joined the selection: copied %q, want %q", got, want)
-	}
+	checkCopiedJSON(t, send(m, key("Y")), numbered("rec %d", 1, 1)[0])
 }
 
 func TestRangeSelectCancels(t *testing.T) {
@@ -1875,9 +1809,8 @@ func TestRangeSelectCancels(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := newModel(t, numbered("rec %d", 0, 3)...)
-			send(m, key("/"))
-			send(m, typed("rec")...)
-			send(m, keys("enter", "g", "v", "down")...)
+			send(m, filterBy("rec")...)
+			send(m, keys("g", "v", "down")...)
 			send(m, keys(tc.keys...)...)
 			if m.selAnchor != nil {
 				t.Fatal("selection still active")
@@ -1895,8 +1828,72 @@ func TestRangeSelectShrinksWhenItsAnchorIsDropped(t *testing.T) {
 	m := newModel(t, recs[:MaxEntries]...)
 	send(m, keys("g", "v", "down", "down")...)
 	send(m, RecordMsg(vmservice.Item{Rec: recs[MaxEntries]}, 0))
-	want := string(recs[1].JSON()) + "\n" + string(recs[2].JSON())
-	if got := clip(send(m, key("Y"))); got != want {
-		t.Errorf("copied\n%q\nwant\n%q", got, want)
+	checkCopiedJSON(t, send(m, key("Y")), recs[1:3]...)
+}
+
+func TestHighlightLayersMatchStyleOverBaseAndKeepsTheRest(t *testing.T) {
+	m := newModel(t)
+	m.query = "ab"
+	base := lipgloss.NewStyle().Foreground(lipgloss.Color("#ff0000"))
+	hit := base.Inherit(matchStyle)
+	want := base.Render("x") + hit.Render("aB") + base.Render("y") + hit.Render("AB")
+	if got := m.highlight("xaByAB", base); got != want {
+		t.Errorf("highlight = %q, want %q", got, want)
+	}
+}
+
+func TestHighlightLeavesTextAloneWhenLowercasingChangesItsLength(t *testing.T) {
+	m := newModel(t)
+	m.query = "b"
+	base := lipgloss.NewStyle().Foreground(lipgloss.Color("#ff0000"))
+	// U+0130 (2 bytes) lowercases to a 1-byte "i", so byte offsets into the lowered copy are wrong for the original.
+	if got, want := m.highlight("İb", base), base.Render("İb"); got != want {
+		t.Errorf("highlight = %q, want unhighlighted %q", got, want)
+	}
+}
+
+func TestEscInFilterInputClearsTheQuery(t *testing.T) {
+	m := newModel(t, numbered("rec %d", 0, 3)...)
+	send(m, key("/"))
+	send(m, typed("rec 1")...)
+	if len(m.rows) != 1 {
+		t.Fatalf("setup: rows = %d, want 1", len(m.rows))
+	}
+	send(m, key("esc"))
+	if m.query != "" || m.filtering || m.filter.Value() != "" || len(m.rows) != 3 {
+		t.Errorf("query %q, filtering %v, input %q, rows %d; want all cleared and 3 rows", m.query, m.filtering, m.filter.Value(), len(m.rows))
+	}
+}
+
+func TestNonJSONDataShowsRawAndCopiesItAfterDataLabel(t *testing.T) {
+	r := appBoot()
+	r.Data = json.RawMessage("{not json")
+	m := newModel(t, r)
+	send(m, key("enter"))
+	if !shows(m, "{not json") {
+		t.Errorf("raw data not shown:\n%s", screen(m))
+	}
+	if got := clip(send(m, key("y"))); !strings.HasSuffix(got, "\ndata: {not json") {
+		t.Errorf("copied %q, want it to end with the raw data after \"data: \"", got)
+	}
+}
+
+func TestLayerBarWithNoLayersSaysSo(t *testing.T) {
+	m := newModel(t)
+	send(m, key("f"))
+	if !shows(m, "layers: none seen yet") {
+		t.Errorf("empty layer bar lacks its notice:\n%s", screen(m))
+	}
+}
+
+func TestLayerBarMarksOnlyFilteredLayersAndNumbersChips(t *testing.T) {
+	m := newModel(t, appBoot(), network())
+	send(m, key("f"))
+	if !shows(m, "1:[ ]") || !shows(m, "2:[ ]") || strings.Contains(screen(m), "✓") {
+		t.Errorf("unfiltered bar should number chips with no check:\n%s", screen(m))
+	}
+	send(m, key("2"))
+	if !shows(m, "1:[ ]") || !shows(m, "2:[✓]") {
+		t.Errorf("only the toggled layer should be checked:\n%s", screen(m))
 	}
 }

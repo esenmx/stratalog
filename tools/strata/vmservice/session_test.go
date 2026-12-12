@@ -1,6 +1,7 @@
 package vmservice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,76 +34,75 @@ func rec(iso, name string, gen int, seq int64) record.Record {
 func TestDedup(t *testing.T) {
 	type step struct {
 		vmStart   int64 // optional ObserveVM before record
-		live      bool
 		r         record.Record
 		keep      bool
 		restarted bool
 	}
 	for name, steps := range map[string][]step{
 		"first isolate is not a restart": {
-			{live: true, r: rec("a", "main", 0, 1), keep: true},
-			{live: true, r: rec("a", "main", 0, 2), keep: true},
+			{r: rec("a", "main", 0, 1), keep: true},
+			{r: rec("a", "main", 0, 2), keep: true},
 		},
 		"history drops records already seen live": {
-			{live: true, r: rec("a", "main", 0, 3), keep: true},
+			{r: rec("a", "main", 0, 3), keep: true},
 			{r: rec("a", "main", 0, 2), keep: true},
 			{r: rec("a", "main", 0, 3)},
 		},
 		"live drops records already seen in history": {
 			{r: rec("a", "main", 0, 1), keep: true},
 			{r: rec("a", "main", 0, 2), keep: true},
-			{live: true, r: rec("a", "main", 0, 2)},
-			{live: true, r: rec("a", "main", 0, 3), keep: true},
+			{r: rec("a", "main", 0, 2)},
+			{r: rec("a", "main", 0, 3), keep: true},
 		},
 		"history repeated on reconnect is dropped": {
 			{vmStart: 100, r: rec("a", "main", 0, 1), keep: true},
 			{vmStart: 100, r: rec("a", "main", 0, 1)},
 		},
 		"seq going back live is a restart, record kept": {
-			{live: true, r: rec("a", "main", 0, 5), keep: true},
-			{live: true, r: rec("a", "main", 1, 1), keep: true, restarted: true},
-			{live: true, r: rec("a", "main", 1, 2), keep: true},
+			{r: rec("a", "main", 0, 5), keep: true},
+			{r: rec("a", "main", 1, 1), keep: true, restarted: true},
+			{r: rec("a", "main", 1, 2), keep: true},
 		},
 		"seq repeating live with a new time is a restart": {
-			{live: true, r: rec("a", "main", 0, 1), keep: true},
-			{live: true, r: rec("a", "main", 1, 1), keep: true, restarted: true},
+			{r: rec("a", "main", 0, 1), keep: true},
+			{r: rec("a", "main", 1, 1), keep: true, restarted: true},
 		},
 		"restart resets history dedup": {
-			{live: true, r: rec("a", "main", 0, 2), keep: true},
-			{live: true, r: rec("a", "main", 1, 1), keep: true, restarted: true},
+			{r: rec("a", "main", 0, 2), keep: true},
+			{r: rec("a", "main", 1, 1), keep: true, restarted: true},
 			{r: rec("a", "main", 1, 1)},
 			{r: rec("a", "main", 1, 2), keep: true},
 		},
 		"history from a writer restarted while disconnected": {
-			{live: true, r: rec("a", "main", 0, 1), keep: true},
+			{r: rec("a", "main", 0, 1), keep: true},
 			{r: rec("a", "main", 1, 1), keep: true, restarted: true},
-			{live: true, r: rec("a", "main", 1, 2), keep: true},
+			{r: rec("a", "main", 1, 2), keep: true},
 		},
 		"history seq going back with newer times is a restart": {
 			{r: rec("a", "main", 0, 2001), keep: true},
 			{r: rec("a", "main", 0, 3000), keep: true},
 			{r: rec("a", "main", 1, 1), keep: true, restarted: true},
 			{r: rec("a", "main", 1, 2), keep: true},
-			{live: true, r: rec("a", "main", 1, 3), keep: true},
+			{r: rec("a", "main", 1, 3), keep: true},
 			{r: rec("a", "main", 1, 1)},
 		},
 		"live seq going back with older times is not a restart": {
 			{r: rec("a", "main", 0, 5), keep: true},
-			{live: true, r: rec("a", "main", 0, 3), keep: true},
-			{live: true, r: rec("a", "main", 0, 5)},
+			{r: rec("a", "main", 0, 3), keep: true},
+			{r: rec("a", "main", 0, 5)},
 		},
 		"hot restart replacing main isolate is a restart": {
-			{vmStart: 100, live: true, r: rec("a", "main", 0, 1), keep: true},
-			{vmStart: 100, live: true, r: rec("b", "main", 0, 1), keep: true, restarted: true},
+			{vmStart: 100, r: rec("a", "main", 0, 1), keep: true},
+			{vmStart: 100, r: rec("b", "main", 0, 1), keep: true, restarted: true},
 		},
 		"relaunch with new VM startTime is a restart even with same isolate id": {
 			{vmStart: 100, r: rec("a", "main", 0, 1), keep: true},
 			{vmStart: 200, r: rec("a", "main", 1, 1), keep: true, restarted: true},
 		},
 		"worker isolate in same VM is NOT a restart": {
-			{vmStart: 100, live: true, r: rec("a", "main", 0, 1), keep: true},
-			{vmStart: 100, live: true, r: rec("w1", "drift", 0, 1), keep: true, restarted: false},
-			{vmStart: 100, live: true, r: rec("w2", "Isolate.run", 0, 1), keep: true, restarted: false},
+			{vmStart: 100, r: rec("a", "main", 0, 1), keep: true},
+			{vmStart: 100, r: rec("w1", "drift", 0, 1), keep: true, restarted: false},
+			{vmStart: 100, r: rec("w2", "Isolate.run", 0, 1), keep: true, restarted: false},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -111,15 +111,9 @@ func TestDedup(t *testing.T) {
 				if s.vmStart != 0 {
 					d.ObserveVM(VMInfo{StartTime: s.vmStart})
 				}
-				var keep, restarted bool
-				if s.live {
-					keep, restarted = d.Live(s.r)
-				} else {
-					keep, restarted = d.History(s.r)
-				}
-				if keep != s.keep || restarted != s.restarted {
-					t.Errorf("step %d (live=%v %s) = keep %v restarted %v, want %v %v",
-						i, s.live, s.r.Message, keep, restarted, s.keep, s.restarted)
+				if keep, restarted := d.Observe(s.r); keep != s.keep || restarted != s.restarted {
+					t.Errorf("step %d (%s) = keep %v restarted %v, want %v %v",
+						i, s.r.Message, keep, restarted, s.keep, s.restarted)
 				}
 			}
 		})
@@ -144,13 +138,12 @@ type fakeIsolate struct {
 }
 
 type fakeOpts struct {
-	startTime int64
-	isolates  []fakeIsolate
-	history   []int64
-	live      []int64
-	sameTick  bool // stamp all records with the exact same timestamp
-	abrupt    bool // close right after the history reply (TCP reset)
-	hang      bool // never reply to the history call
+	isolates []fakeIsolate
+	history  []int64
+	live     []int64
+	sameTick bool // stamp all records with the exact same timestamp
+	abrupt   bool // close right after the history reply (TCP reset)
+	hang     bool // never reply to the history call
 	// asked receives each history call's isolate ID; it needs room for every call.
 	asked chan<- string
 }
@@ -182,39 +175,102 @@ func fakeVM(t *testing.T, o fakeOpts) string {
 		vmStubs = append(vmStubs, map[string]any{"id": iso.id, "name": iso.name})
 	}
 
+	histReplied := 0
+	return serveRPC(t, func(c rpcCall) bool {
+		switch c.Method {
+		case "streamListen":
+			c.reply(map[string]any{"type": "Success"})
+		case "getVM":
+			c.reply(map[string]any{"startTime": 1000, "isolates": vmStubs})
+		case "getIsolate":
+			iso := byID[c.IsolateID]
+			switch {
+			case iso.inspectDrop:
+				return false
+			case iso.inspectErr:
+				c.send(map[string]any{"jsonrpc": "2.0", "id": c.ID, "error": map[string]any{"code": -32000, "message": "isolate lookup failed"}})
+				return true
+			}
+			c.reply(map[string]any{"id": iso.id, "name": iso.name, "extensionRPCs": []string{HistoryExtension}})
+		case HistoryExtension:
+			iso := byID[c.IsolateID]
+			if o.asked != nil {
+				o.asked <- iso.id
+			}
+			for _, rec := range iso.live {
+				c.event(iso.id, iso.name, rec)
+			}
+			if iso.hang {
+				return true
+			}
+			recs := make([]any, 0, len(iso.history)+1)
+			for _, rec := range iso.history {
+				recs = append(recs, rec)
+			}
+			recs = append(recs, map[string]any{"not": "a record"})
+			c.reply(map[string]any{"records": recs})
+			histReplied++
+			if histReplied == len(isos) {
+				if !o.abrupt {
+					_ = c.conn.Close(websocket.StatusNormalClosure, "done")
+				}
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// rpcCall is one JSON-RPC request a fake VM service received, with the means to answer it.
+type rpcCall struct {
+	ctx        context.Context
+	conn       *websocket.Conn
+	ID, Method string
+	IsolateID  string
+}
+
+func (c rpcCall) send(v any) {
+	b, _ := json.Marshal(v)
+	_ = c.conn.Write(c.ctx, websocket.MessageText, b)
+}
+
+func (c rpcCall) reply(result any) {
+	c.send(map[string]any{"jsonrpc": "2.0", "id": c.ID, "result": result})
+}
+
+// event pushes a live record on the log stream, as the app would.
+func (c rpcCall) event(isoID, isoName string, rec map[string]any) {
+	c.send(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "streamNotify",
+		"params": map[string]any{
+			"streamId": StreamID,
+			"event": map[string]any{
+				"kind":          "Extension",
+				"extensionKind": EventKind,
+				"isolate":       map[string]any{"id": isoID, "name": isoName},
+				"extensionData": rec,
+			},
+		},
+	})
+}
+
+// serveRPC serves a websocket VM service, calling handle for each request until it returns false
+// or the client leaves, and returns its ws:// URL.
+func serveRPC(t *testing.T, handle func(c rpcCall) bool) string {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
 		defer func() { _ = conn.CloseNow() }()
-		ctx := r.Context()
-		send := func(v any) {
-			b, _ := json.Marshal(v)
-			_ = conn.Write(ctx, websocket.MessageText, b)
-		}
-		event := func(iso fakeIsolate, rec map[string]any) {
-			send(map[string]any{
-				"jsonrpc": "2.0",
-				"method":  "streamNotify",
-				"params": map[string]any{
-					"streamId": StreamID,
-					"event": map[string]any{
-						"kind":          "Extension",
-						"extensionKind": EventKind,
-						"isolate":       map[string]any{"id": iso.id, "name": iso.name},
-						"extensionData": rec,
-					},
-				},
-			})
-		}
-		histReplied := 0
-		totalHist := len(isos)
 		for {
-			_, b, err := conn.Read(ctx)
+			_, b, err := conn.Read(r.Context())
 			if err != nil {
 				return
 			}
+			call := rpcCall{ctx: r.Context(), conn: conn}
 			var req struct {
 				ID     string `json:"id"`
 				Method string `json:"method"`
@@ -223,57 +279,27 @@ func fakeVM(t *testing.T, o fakeOpts) string {
 				} `json:"params"`
 			}
 			_ = json.Unmarshal(b, &req)
-			reply := func(result any) {
-				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
-			}
-			switch req.Method {
-			case "streamListen":
-				reply(map[string]any{"type": "Success"})
-			case "getVM":
-				start := o.startTime
-				if start == 0 {
-					start = 1000
-				}
-				reply(map[string]any{"startTime": start, "isolates": vmStubs})
-			case "getIsolate":
-				iso := byID[req.Params.IsolateID]
-				switch {
-				case iso.inspectDrop:
-					return
-				case iso.inspectErr:
-					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "isolate lookup failed"}})
-					continue
-				}
-				reply(map[string]any{"id": iso.id, "name": iso.name, "extensionRPCs": []string{HistoryExtension}})
-			case HistoryExtension:
-				iso := byID[req.Params.IsolateID]
-				if o.asked != nil {
-					o.asked <- iso.id
-				}
-				for _, rec := range iso.live {
-					event(iso, rec)
-				}
-				if iso.hang {
-					continue
-				}
-				recs := make([]any, 0, len(iso.history)+1)
-				for _, rec := range iso.history {
-					recs = append(recs, rec)
-				}
-				recs = append(recs, map[string]any{"not": "a record"})
-				reply(map[string]any{"records": recs})
-				histReplied++
-				if histReplied == totalHist {
-					if !o.abrupt {
-						_ = conn.Close(websocket.StatusNormalClosure, "done")
-					}
-					return
-				}
+			call.ID, call.Method, call.IsolateID = req.ID, req.Method, req.Params.IsolateID
+			if !handle(call) {
+				return
 			}
 		}
 	}))
 	t.Cleanup(srv.Close)
 	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+// dialFake dials url under a timeout context; both the dial and the context are released with the test.
+func dialFake(t *testing.T, url string, timeout time.Duration) (context.Context, context.CancelFunc, *Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	t.Cleanup(cancel)
+	c, err := Dial(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return ctx, cancel, c
 }
 
 func label(it Item) string {
@@ -289,8 +315,9 @@ func label(it Item) string {
 
 func TestStreamOrdersHistoryAndLive(t *testing.T) {
 	for name, tc := range map[string]struct {
-		opts fakeOpts
-		want []string
+		opts      fakeOpts
+		want      []string
+		malformed int // junk history entries the fake appends, one per isolate; default 1
 	}{
 		"live after history": {
 			opts: fakeOpts{history: []int64{1, 2, 3}, live: []int64{4, 5}},
@@ -316,19 +343,27 @@ func TestStreamOrdersHistoryAndLive(t *testing.T) {
 			opts: fakeOpts{history: []int64{1, 2}, live: []int64{3}, abrupt: true},
 			want: []string{"seq 1", "seq 2", "seq 3"},
 		},
+		"multiple isolates merge chronologically without a false restart": {
+			opts: fakeOpts{isolates: []fakeIsolate{
+				{id: "isolates/1", name: "main", history: []map[string]any{
+					wireRecordAt(1, epoch.Add(1*time.Second), "m1"),
+					wireRecordAt(2, epoch.Add(3*time.Second), "m2"),
+				}},
+				{id: "isolates/2", name: "drift", history: []map[string]any{
+					wireRecordAt(1, epoch.Add(2*time.Second), "d1"),
+					wireRecordAt(2, epoch.Add(4*time.Second), "d2"),
+				}},
+			}},
+			want:      []string{"m1", "@drift:d1", "m2", "@drift:d2"},
+			malformed: 2,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			url := fakeVM(t, tc.opts)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			c, err := Dial(ctx, url)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer c.Close()
+			ctx, _, c := dialFake(t, url, 5*time.Second)
 
 			var got []string
-			err = Stream(ctx, c, NewDedup(), func(it Item) { got = append(got, label(it)) })
+			err := Stream(ctx, c, NewDedup(), func(it Item) { got = append(got, label(it)) })
 
 			if !errors.Is(err, ErrDisconnected) || !errors.Is(err, ErrClosed) || ctx.Err() != nil {
 				t.Fatalf("Stream returned %v (ctx %v), want ErrDisconnected wrapping ErrClosed", err, ctx.Err())
@@ -336,84 +371,10 @@ func TestStreamOrdersHistoryAndLive(t *testing.T) {
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("emitted %q, want %q", got, tc.want)
 			}
-			if got := c.Malformed(); got != 1 {
-				t.Errorf("Malformed() = %d, want 1", got)
+			if got, want := c.Malformed(), int64(cmp.Or(tc.malformed, 1)); got != want {
+				t.Errorf("Malformed() = %d, want %d", got, want)
 			}
 		})
-	}
-}
-
-func TestMultiIsolateChronologicalMergeWithoutFalseRestart(t *testing.T) {
-	url := fakeVM(t, fakeOpts{
-		isolates: []fakeIsolate{
-			{
-				id:   "isolates/1",
-				name: "main",
-				history: []map[string]any{
-					wireRecordAt(1, epoch.Add(1*time.Second), "m1"),
-					wireRecordAt(2, epoch.Add(3*time.Second), "m2"),
-				},
-			},
-			{
-				id:   "isolates/2",
-				name: "drift",
-				history: []map[string]any{
-					wireRecordAt(1, epoch.Add(2*time.Second), "d1"),
-					wireRecordAt(2, epoch.Add(4*time.Second), "d2"),
-				},
-			},
-		},
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-
-	var got []string
-	_ = Stream(ctx, c, NewDedup(), func(it Item) { got = append(got, label(it)) })
-
-	want := []string{"m1", "@drift:d1", "m2", "@drift:d2"}
-	if !slices.Equal(got, want) {
-		t.Errorf("multi-isolate Stream = %q, want %q", got, want)
-	}
-}
-
-func TestSnapshotFetchesMergedHistoryOnce(t *testing.T) {
-	url := fakeVM(t, fakeOpts{
-		isolates: []fakeIsolate{
-			{
-				id:      "isolates/1",
-				name:    "main",
-				history: []map[string]any{wireRecordAt(1, epoch.Add(2*time.Second), "m1")},
-			},
-			{
-				id:      "isolates/2",
-				name:    "drift",
-				history: []map[string]any{wireRecordAt(1, epoch.Add(1*time.Second), "d1")},
-			},
-		},
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-
-	items, err := Snapshot(ctx, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, it := range items {
-		got = append(got, label(it))
-	}
-	if want := []string{"@drift:d1", "m1"}; !slices.Equal(got, want) {
-		t.Errorf("Snapshot = %q, want %q", got, want)
 	}
 }
 
@@ -422,13 +383,7 @@ func TestStreamReleasesLiveWhenHistoryHangs(t *testing.T) {
 	historyTimeout = 100 * time.Millisecond
 
 	url := fakeVM(t, fakeOpts{live: []int64{1, 2, 3}, hang: true})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	ctx, cancel, c := dialFake(t, url, 5*time.Second)
 
 	var got []string
 	_ = Stream(ctx, c, NewDedup(), func(it Item) {
@@ -446,13 +401,13 @@ func TestDedupPrunesBeyondWindowOnly(t *testing.T) {
 	d := NewDedup()
 	const n = 3*seenWindow + 1
 	for seq := int64(1); seq <= n; seq++ {
-		d.Live(rec("a", "main", 0, seq))
+		d.Observe(rec("a", "main", 0, seq))
 	}
 
 	if got := len(d.isolates["a"].seen); got > 2*seenWindow+1 {
 		t.Errorf("seen holds %d seqs, want at most %d", got, 2*seenWindow+1)
 	}
-	if keep, _ := d.History(rec("a", "main", 0, n-seenWindow+1)); keep {
+	if keep, _ := d.Observe(rec("a", "main", 0, n-seenWindow+1)); keep {
 		t.Error("a repeat inside the window was kept")
 	}
 }
@@ -460,76 +415,17 @@ func TestDedupPrunesBeyondWindowOnly(t *testing.T) {
 func TestPausedWorkerIsolateDoesNotStallMainLive(t *testing.T) {
 	// historyTimeout stays at its 5 s default; if main were blocked by the
 	// hanging late worker isolate, this 500 ms context would time out!
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.CloseNow() }()
-		ctx := r.Context()
-		send := func(v any) {
-			b, _ := json.Marshal(v)
-			_ = conn.Write(ctx, websocket.MessageText, b)
-		}
-		event := func(isoID, isoName string, seq int64, msg string) {
-			send(map[string]any{
-				"jsonrpc": "2.0",
-				"method":  "streamNotify",
-				"params": map[string]any{
-					"streamId": StreamID,
-					"event": map[string]any{
-						"kind":          "Extension",
-						"extensionKind": EventKind,
-						"isolate":       map[string]any{"id": isoID, "name": isoName},
-						"extensionData": wireRecordAt(seq, epoch.Add(time.Duration(seq)*time.Second), msg),
-					},
-				},
-			})
-		}
-		for {
-			_, b, err := conn.Read(ctx)
-			if err != nil {
-				return
-			}
-			var req struct {
-				ID     string `json:"id"`
-				Method string `json:"method"`
-				Params struct {
-					IsolateID string `json:"isolateId"`
-				} `json:"params"`
-			}
-			_ = json.Unmarshal(b, &req)
-			reply := func(result any) {
-				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
-			}
-			switch req.Method {
-			case "streamListen":
-				reply(map[string]any{"type": "Success"})
-			case "getVM":
-				reply(map[string]any{"startTime": 1000, "isolates": []any{map[string]any{"id": "isolates/1", "name": "main"}}})
-			case "getIsolate":
-				reply(map[string]any{"id": "isolates/1", "name": "main", "extensionRPCs": []string{HistoryExtension}})
-			case HistoryExtension:
-				if req.Params.IsolateID == "isolates/1" {
-					reply(map[string]any{"records": []any{wireRecordAt(1, epoch, "boot")}})
-					// Now spawn a worker isolate whose history hangs, followed
-					// immediately by a live event on main!
-					event("isolates/99", "worker", 1, "worker-1")
-					event("isolates/1", "main", 2, "main-live-2")
-				}
-				// isolates/99 never replies (paused isolate).
-			}
-		}
-	}))
-	t.Cleanup(srv.Close)
+	url := lateWorkerVM(t,
+		func(c rpcCall) {
+			c.reply(records(wireRecordAt(1, epoch, "boot")))
+			// Now spawn a worker isolate whose history hangs, followed
+			// immediately by a live event on main!
+			c.event("isolates/99", "worker", wireRecordAt(1, epoch.Add(time.Second), "worker-1"))
+			c.event("isolates/1", "main", wireRecordAt(2, epoch.Add(2*time.Second), "main-live-2"))
+		},
+		func(rpcCall) {}) // isolates/99 never replies (paused isolate).
 
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	c, err := Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	ctx, cancel, c := dialFake(t, url, 500*time.Millisecond)
 
 	var got []string
 	_ = Stream(ctx, c, NewDedup(), func(it Item) {
@@ -541,42 +437,6 @@ func TestPausedWorkerIsolateDoesNotStallMainLive(t *testing.T) {
 
 	if want := []string{"boot", "main-live-2"}; !slices.Equal(got, want) {
 		t.Fatalf("emitted %q, want %q without stalling on paused worker", got, want)
-	}
-}
-
-func TestSnapshotReportsIsolatesWhoseHistoryFailed(t *testing.T) {
-	defer func(d time.Duration) { historyTimeout = d }(historyTimeout)
-	historyTimeout = 100 * time.Millisecond
-
-	url := fakeVM(t, fakeOpts{
-		isolates: []fakeIsolate{
-			{
-				id:      "isolates/1",
-				name:    "main",
-				history: []map[string]any{wireRecordAt(1, epoch, "m1")},
-			},
-			// Paused at a breakpoint: the extension never replies.
-			{id: "isolates/2", name: "drift", hang: true},
-		},
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-
-	items, err := Snapshot(ctx, c)
-	if err == nil || !strings.Contains(err.Error(), "drift") {
-		t.Errorf("Snapshot err = %v, want one naming the failed drift isolate", err)
-	}
-	var got []string
-	for _, it := range items {
-		got = append(got, label(it))
-	}
-	if want := []string{"m1"}; !slices.Equal(got, want) {
-		t.Errorf("Snapshot items = %q, want the reachable isolate's %q", got, want)
 	}
 }
 
@@ -592,13 +452,7 @@ func TestSnapshotFetchesIsolateHistoriesConcurrently(t *testing.T) {
 		},
 		asked: asked,
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	ctx, cancel, c := dialFake(t, url, 5*time.Second)
 
 	done := make(chan struct{})
 	go func() {
@@ -616,13 +470,29 @@ func TestSnapshotFetchesIsolateHistoriesConcurrently(t *testing.T) {
 	}
 }
 
-func TestSnapshotFailsWhenAnIsolateCannotBeInspected(t *testing.T) {
+func TestSnapshot(t *testing.T) {
+	defer func(d time.Duration) { historyTimeout = d }(historyTimeout)
+	historyTimeout = 100 * time.Millisecond
+
 	mainIso := fakeIsolate{id: "isolates/1", name: "main", history: []map[string]any{wireRecordAt(1, epoch, "m1")}}
 	for name, tc := range map[string]struct {
 		isolates  []fakeIsolate
-		wantErr   string
+		wantErr   string // empty: Snapshot must succeed
 		wantItems []string
 	}{
+		"merges every isolate's history once, in time order": {
+			isolates: []fakeIsolate{
+				{id: "isolates/1", name: "main", history: []map[string]any{wireRecordAt(1, epoch.Add(2*time.Second), "m1")}},
+				{id: "isolates/2", name: "drift", history: []map[string]any{wireRecordAt(1, epoch.Add(time.Second), "d1")}},
+			},
+			wantItems: []string{"@drift:d1", "m1"},
+		},
+		"an isolate whose history never replies": {
+			// Paused at a breakpoint: the extension never answers.
+			isolates:  []fakeIsolate{mainIso, {id: "isolates/2", name: "drift", hang: true}},
+			wantErr:   "drift",
+			wantItems: []string{"m1"},
+		},
 		"getIsolate answers an RPC error": {
 			isolates:  []fakeIsolate{mainIso, {id: "isolates/2", name: "drift", inspectErr: true}},
 			wantErr:   "drift",
@@ -639,16 +509,10 @@ func TestSnapshotFailsWhenAnIsolateCannotBeInspected(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			url := fakeVM(t, fakeOpts{isolates: tc.isolates})
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			c, err := Dial(ctx, url)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer c.Close()
+			ctx, _, c := dialFake(t, url, 5*time.Second)
 
 			items, err := Snapshot(ctx, c)
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Errorf("Snapshot err = %v, want one containing %q", err, tc.wantErr)
 			}
 			got := make([]string, 0, len(items))
@@ -659,5 +523,60 @@ func TestSnapshotFailsWhenAnIsolateCannotBeInspected(t *testing.T) {
 				t.Errorf("Snapshot items = %q, want %q", got, tc.wantItems)
 			}
 		})
+	}
+}
+
+// lateWorkerVM serves a VM with only main; onMain answers main's history request and workerHist
+// that of any isolate which shows up later on the live stream.
+func lateWorkerVM(t *testing.T, onMain, workerHist func(c rpcCall)) string {
+	t.Helper()
+	return serveRPC(t, func(c rpcCall) bool {
+		switch c.Method {
+		case "streamListen":
+			c.reply(map[string]any{"type": "Success"})
+		case "getVM":
+			c.reply(map[string]any{"startTime": 1000, "isolates": []any{map[string]any{"id": "isolates/1", "name": "main"}}})
+		case "getIsolate":
+			c.reply(map[string]any{"id": "isolates/1", "name": "main", "extensionRPCs": []string{HistoryExtension}})
+		case HistoryExtension:
+			if c.IsolateID == "isolates/1" {
+				onMain(c)
+			} else {
+				workerHist(c)
+			}
+		}
+		return true
+	})
+}
+
+func records(recs ...map[string]any) map[string]any {
+	return map[string]any{"records": recs}
+}
+
+func TestStreamPlacesLateIsolateLiveAroundItsHistory(t *testing.T) {
+	booted := make(chan rpcCall, 1)
+	url := lateWorkerVM(t,
+		func(c rpcCall) {
+			booted <- c
+			c.reply(records(wireRecordAt(1, epoch, "boot")))
+		},
+		func(c rpcCall) { c.reply(records(wireRecordAt(2, epoch.Add(2*time.Second), "w2"))) })
+	ctx, cancel, c := dialFake(t, url, 5*time.Second)
+
+	var got []string
+	_ = Stream(ctx, c, NewDedup(), func(it Item) {
+		if got = append(got, label(it)); it.Rec.Message == "boot" {
+			// The initial batch is done; a worker now logs around its history snapshot.
+			call := <-booted
+			call.event("isolates/99", "worker", wireRecordAt(1, epoch.Add(time.Second), "wa"))
+			call.event("isolates/99", "worker", wireRecordAt(3, epoch.Add(3*time.Second), "wc"))
+		}
+		if len(got) == 4 {
+			cancel()
+		}
+	})
+
+	if want := []string{"boot", "@worker:wa", "@worker:w2", "@worker:wc"}; !slices.Equal(got, want) {
+		t.Errorf("emitted %q, want %q", got, want)
 	}
 }

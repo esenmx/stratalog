@@ -41,6 +41,10 @@ func TestParseCLIPermutationAndModes(t *testing.T) {
 			args: []string{"session.jsonl", "--once", "-l", "warning", "-L", "Network,Storage", "-g", "timeout"}, tty: true,
 			target: "session.jsonl", mode: modePlain, once: true, level: 5, layers: []string{"network", "storage"},
 		},
+		"= flag values leave the target alone": {
+			args:   []string{"--level=warning", "session.jsonl", "-L=network", "--once"},
+			target: "session.jsonl", mode: modePlain, once: true, level: 5, layers: []string{"network"},
+		},
 		"non-TTY stdout picks plain":  {mode: modePlain},
 		"TTY stdout picks the TUI":    {tty: true, mode: modeTUI},
 		"stdin dash stays positional": {args: []string{"-", "--json"}, tty: true, target: "-", mode: modeJSON},
@@ -653,5 +657,75 @@ func TestPlainStreamOnDisconnect(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", got, tc.wantStderr)
 			}
 		})
+	}
+}
+
+// deadWS is a ws:// URL nothing listens on, like a .flutter.vmservice left behind by a dead app.
+func deadWS(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+func TestWaitRetriesATargetThatResolvesButWontDial(t *testing.T) {
+	srv := fakeVMServer(t, []map[string]any{
+		{"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": "back up"},
+	}, false)
+	targetFile := filepath.Join(t.TempDir(), ".flutter.vmservice")
+	if err := os.WriteFile(targetFile, []byte(deadWS(t)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = os.WriteFile(targetFile, []byte(srv+"\n"), 0o600)
+	}()
+
+	var out bytes.Buffer
+	env := runEnv{stdout: &out, stderr: io.Discard, poll: 10 * time.Millisecond}
+	if err := env.run(t.Context(), []string{"--wait", "--once", targetFile}); err != nil {
+		t.Fatalf("run --wait --once: %v", err)
+	}
+	if !strings.Contains(out.String(), "back up") {
+		t.Errorf("out = %q, want 'back up'", out.String())
+	}
+}
+
+func TestBrokenPipeEndsSnapshotAndReplayCleanly(t *testing.T) {
+	history := []map[string]any{
+		{"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": "one"},
+		{"v": 1, "seq": 2, "time": "2026-04-14T06:04:06Z", "level": "info", "severity": 200, "layer": "App", "message": "two"},
+	}
+	capture := filepath.Join(t.TempDir(), "capture.jsonl")
+	var lines []byte
+	for _, rec := range history {
+		b, _ := json.Marshal(rec)
+		lines = append(lines, append(b, '\n')...)
+	}
+	if err := os.WriteFile(capture, lines, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"--once snapshot": {"--once", fakeVMServer(t, history, false)},
+		"replay":          {capture},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := runEnv{stdout: &epipeAfterOneWriter{}, stderr: io.Discard}
+			if err := env.run(t.Context(), append([]string{"--plain"}, args...)); err != nil {
+				t.Errorf("broken pipe returned %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestExplicitTargetIgnoresTheEnvFallback(t *testing.T) {
+	t.Setenv("STRATA_TARGET", "ws://127.0.0.1:1/ws")
+	missing := filepath.Join(t.TempDir(), "missing.vmservice")
+
+	if _, err := resolveTarget(missing, true); !errors.Is(err, vmservice.ErrWaiting) {
+		t.Errorf("explicit resolveTarget = %v, want ErrWaiting", err)
+	}
+	if got, err := resolveTarget(missing, false); err != nil || got.Value != "ws://127.0.0.1:1/ws" {
+		t.Errorf("default resolveTarget = %+v, %v, want the STRATA_TARGET fallback", got, err)
 	}
 }
