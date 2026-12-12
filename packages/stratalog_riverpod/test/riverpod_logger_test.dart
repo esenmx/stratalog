@@ -2,6 +2,7 @@ import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
 import 'package:riverpod/experimental/mutation.dart';
 import 'package:riverpod/riverpod.dart';
+import 'package:stratalog/stratalog.dart';
 import 'package:stratalog_riverpod/stratalog_riverpod.dart';
 import 'package:test/test.dart';
 
@@ -115,5 +116,26 @@ void main() {
         ..has((r) => r.error, 'error').identicalTo(thrown)
         ..has((r) => r.stackTrace, 'stackTrace').isNotNull();
     }
+  });
+
+  test('failure callers are the observer hooks', () async {
+    final posted = <Map<String, Object?>>[];
+    Chirp.root = ChirpLogger().addWriter(VmStreamWriter(post: posted.add));
+    final container = newContainer();
+
+    final provider = Provider<int>((ref) => throw Exception('x'));
+    check(() => container.read(provider)).throws<Exception>();
+    await check(
+      Mutation<void>().run(container, (tsx) => .error(Exception('y'))),
+    ).throws<Exception>();
+
+    check(
+      posted
+          .where((p) => p['level'] == 'warning')
+          .map((p) => '${p['file']} ${p['method']}'),
+    ).deepEquals([
+      'riverpod_logger RiverpodLogger.providerDidFail',
+      'riverpod_logger RiverpodLogger.mutationError',
+    ]);
   });
 }

@@ -25,7 +25,7 @@ LoggerGrpcInterceptor(
   // secrets; matching ignores case and `_`/`-`. On by default like metadata
   // masking, but independent of it: maskSensitiveValues: false reveals
   // metadata and keeps these masked. Pass an empty set to log verbatim.
-  redactKeys: {...LoggerGrpcInterceptor.defaultRedactKeys, 'holderName'},
+  redactKeys: {...defaultRedactKeys, 'holderName'},
   // Whole body dropped — request and response — for methods that are
   // sensitive as such, matched as a substring of the method path, so a
   // service prefix covers every method. Keeps covering the next field

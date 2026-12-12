@@ -49,13 +49,7 @@ final class const RiverpodLogger({
     Object error,
     StackTrace stackTrace,
   ) {
-    logger.log(
-      '✗ ${_name(context)}',
-      // Exception = expected/recoverable -> warning; Error = programming bug.
-      level: error is Exception ? .warning : .error,
-      error: error,
-      stackTrace: stackTrace,
-    );
+    logger.failure('✗ ${_name(context)}', error, stackTrace);
   }
 
   @override
@@ -87,11 +81,10 @@ final class const RiverpodLogger({
     Object error,
     StackTrace stackTrace,
   ) {
-    logger.log(
+    logger.failure(
       '⚡ ${_name(context)} | mutation error: ${_describe(mutation)}',
-      level: error is Exception ? .warning : .error,
-      error: error,
-      stackTrace: stackTrace,
+      error,
+      stackTrace,
     );
   }
 
@@ -114,9 +107,5 @@ final class const RiverpodLogger({
     return key != null ? '$label(key: $key)' : '$label';
   }
 
-  String _short(Object? value) {
-    final max = maxValueLength;
-    final s = '$value';
-    return max == null ? s : clipString(s, max);
-  }
+  String _short(Object? value) => clipString('$value', maxValueLength);
 }

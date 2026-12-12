@@ -373,6 +373,23 @@ extension on Subject<LogRecord> {
     (r) => '${r.message} ${r.data} ${r.error}',
     'rendered record',
   ).not((it) => it.contains(secret));
+
+  // A peer failure the tap logs: warning, code, message and error-code
+  // trailer kept, everything else (trailers, cookies) stripped.
+  void isStrippedFailure(String code, String message, String errorCode) {
+    has((r) => r.level, 'level').equals(.warning);
+    has((r) => r.data['error_code'], 'error_code').equals(errorCode);
+    withholds('secret-session');
+    has((r) => r.error, 'error').isA<GrpcError>()
+      ..has((e) => e.codeName, 'codeName').equals(code)
+      ..has((e) => e.message, 'message').equals(message)
+      ..has((e) => e.trailers, 'trailers').isNotNull().isEmpty();
+  }
+}
+
+extension on Subject<Object?> {
+  Subject<String?> get grpcMessage =>
+      has((e) => e is GrpcError ? e.message : null, 'GrpcError message');
 }
 
 void main() {
@@ -384,24 +401,32 @@ void main() {
   setUp(() async {
     records = [];
     Chirp.root = ChirpLogger().addWriter(DelegatedChirpWriter(records.add));
+    addTearDown(() => Chirp.root = null);
 
     server = .create(services: [_EchoService(), _StreamService()]);
+    addTearDown(server.shutdown);
     await server.serve(address: 'localhost', port: 0);
     channel = ClientChannel(
       'localhost',
       port: server.port!,
       options: const ChannelOptions(credentials: .insecure()),
     );
+    addTearDown(channel.shutdown);
     client = _EchoClient(channel, interceptors: [LoggerGrpcInterceptor()]);
   });
 
-  tearDown(() async {
-    await channel.shutdown();
-    await server.shutdown();
-    Chirp.root = null;
-  });
+  // A client whose call fails with [error] after [tap] has seen it.
+  _EchoClient rejectingClient(Object error, [LoggerGrpcInterceptor? tap]) =>
+      _EchoClient(
+        channel,
+        interceptors: [
+          tap ?? LoggerGrpcInterceptor(),
+          _RejectingInterceptor(error),
+        ],
+      );
 
-  Future<void> settle() => Future<void>.delayed(.zero);
+  Future<void> settle() =>
+      Future<void>.delayed(const Duration(milliseconds: 50));
 
   test('unary success logs request and OK with duration', () async {
     final reply = await client.echo([1, 2, 3]);
@@ -438,39 +463,6 @@ void main() {
   });
 
   test('failure logs status, error-code trailer, and still throws', () async {
-    await check(client.boom([0])).throws<GrpcError>();
-    await settle();
-
-    final record = records.last;
-    check(record.level).equals(.warning);
-    check('${record.message}').equals('✗ NOT_FOUND /test.Echo/Boom');
-    check(record.error).isA<GrpcError>();
-    check(record.data['error_code']).equals('geo.404');
-    check(record.data['duration_ms']).isA<int>();
-  });
-
-  test('a custom errorCodeTrailer is logged as error_code, the default key '
-      'ignored', () async {
-    final rejecting = _EchoClient(
-      channel,
-      interceptors: [
-        LoggerGrpcInterceptor(errorCodeTrailer: 'x-app-code'),
-        _RejectingInterceptor(
-          const GrpcError.custom(StatusCode.notFound, 'missing', null, null, {
-            'x-app-code': 'app.404',
-            'error-code': 'geo.404',
-          }),
-        ),
-      ],
-    );
-
-    await check(rejecting.echo([0])).throws<GrpcError>();
-    await settle();
-
-    check(records.last.data['error_code']).equals('app.404');
-  });
-
-  test('failure attaches a GrpcError stripped to code and message', () async {
     await check(client.boom([0])).throws<GrpcError>(
       (it) => it
           .has((e) => e.trailers, 'trailers')
@@ -480,15 +472,28 @@ void main() {
     await settle();
 
     final record = records.last;
-    check('${record.message} ${record.data} ${record.error}')
-        .not((it) => it.contains('secret-session'));
-    check('${record.error}')
-      ..contains('NOT_FOUND')
-      ..contains('missing');
+    check('${record.message}').equals('✗ NOT_FOUND /test.Echo/Boom');
+    check(record.data['duration_ms']).isA<int>();
+    check(record).isStrippedFailure('NOT_FOUND', 'missing', 'geo.404');
     check(record.error).isA<GrpcError>()
-      ..has((e) => e.trailers, 'trailers').isNotNull().isEmpty()
       ..has((e) => e.details, 'details').isNull()
       ..has((e) => e.rawResponse, 'rawResponse').isNull();
+  });
+
+  test('a custom errorCodeTrailer is logged as error_code, the default key '
+      'ignored', () async {
+    final rejecting = rejectingClient(
+      const GrpcError.custom(StatusCode.notFound, 'missing', null, null, {
+        'x-app-code': 'app.404',
+        'error-code': 'geo.404',
+      }),
+      LoggerGrpcInterceptor(errorCodeTrailer: 'x-app-code'),
+    );
+
+    await check(rejecting.echo([0])).throws<GrpcError>();
+    await settle();
+
+    check(records.last.data['error_code']).equals('app.404');
   });
 
   test('unary cancel logs a cancelled line at trace, never warning', () async {
@@ -605,75 +610,99 @@ void main() {
     });
   }
 
-  test('non-ASCII sensitive value: the peer resets the stream, the value '
-      'stays masked', () async {
-    await check(
-      client.echo(
-        [0],
-        options: CallOptions(
-          metadata: {'authorization': 'Bearer sécret-token'},
+  for (final (kind, arrow, okLine, path, call)
+      in <
+        (
+          String,
+          String,
+          String,
+          String,
+          Future<void> Function(List<ClientInterceptor>, CallOptions),
+        )
+      >[
+        (
+          'unary',
+          '→',
+          '← OK',
+          '/test.Echo/Echo',
+          (tap, options) => _EchoClient(
+            channel,
+            interceptors: tap,
+          ).echo([0], options: options),
         ),
-      ),
-    ).throws<GrpcError>();
-    await settle();
+        (
+          'stream',
+          '⇄',
+          '⇄ done',
+          '/test.Stream/FineStream',
+          (tap, options) => _StreamClient(
+            channel,
+            interceptors: tap,
+          ).fineStream([0], options: options).toList(),
+        ),
+      ]) {
+    test('$kind non-ASCII sensitive value: the peer resets the stream, the '
+        'value stays masked', () async {
+      await check(
+        call([
+          LoggerGrpcInterceptor(),
+        ], CallOptions(metadata: {'authorization': 'Bearer sécret-token'})),
+      ).throws<GrpcError>();
+      await settle();
 
-    check(records.map((r) => '${r.message}'))
-        .deepEquals(['→ /test.Echo/Echo', '✗ UNKNOWN /test.Echo/Echo']);
-    check(records.first.data['metadata'])
-        .isA<Map<String, Object?>>()
-        .deepEquals({'authorization': '***'});
-    for (final record in records) {
-      check(record).withholds('sécret');
-    }
-  });
+      check(records.map((r) => '${r.message}'))
+          .deepEquals(['$arrow $path', '✗ UNKNOWN $path']);
+      check(records.first.data['metadata'])
+          .isA<Map<String, Object?>>()
+          .deepEquals({'authorization': '***'});
+      for (final record in records) {
+        check(record).withholds('sécret');
+      }
+    });
 
-  test('control-character sensitive value: grpc trims it and sends, the value '
-      'stays masked', () async {
-    await client.echo(
-      [0],
-      options: CallOptions(
-        metadata: {'authorization': 'Bearer secret-token\n'},
-      ),
-    );
-    await settle();
+    test('$kind control-character sensitive value: grpc trims it and sends, '
+        'the value stays masked', () async {
+      await call([
+        LoggerGrpcInterceptor(),
+      ], CallOptions(metadata: {'authorization': 'Bearer secret-token\n'}));
+      await settle();
 
-    check(records.map((r) => '${r.message}'))
-        .deepEquals(['→ /test.Echo/Echo', '← OK /test.Echo/Echo']);
-    check(records.first.data['metadata'])
-        .isA<Map<String, Object?>>()
-        .deepEquals({'authorization': '***'});
-    for (final record in records) {
+      check(records.map((r) => '${r.message}'))
+          .deepEquals(['$arrow $path', '$okLine $path']);
+      check(records.first.data['metadata'])
+          .isA<Map<String, Object?>>()
+          .deepEquals({'authorization': '***'});
+      for (final record in records) {
+        check(record).withholds('secret-token');
+      }
+    });
+
+    test('$kind FormatException failure is attached as its type alone, '
+        'even for a value the logger never saw — the caller keeps the '
+        'original', () async {
+      const error = FormatException(
+        'Invalid HTTP header field value: "Bearer secret-token"',
+      );
+
+      await check(
+        call([
+          LoggerGrpcInterceptor(),
+          _RejectingInterceptor(error),
+        ], CallOptions()),
+      ).throws<FormatException>((it) => it.identicalTo(error));
+      await settle();
+
+      final record = records.last;
+      check('${record.message}').equals('✗ - $path');
       check(record).withholds('secret-token');
-    }
-  });
-
-  test('FormatException failure is attached as its type alone, even for a '
-      'value the logger never saw — the caller keeps the original', () async {
-    const error = FormatException(
-      'Invalid HTTP header field value: "Bearer secret-token"',
-    );
-    final rejecting = _EchoClient(
-      channel,
-      interceptors: [LoggerGrpcInterceptor(), _RejectingInterceptor(error)],
-    );
-
-    await check(rejecting.echo([0]))
-        .throws<FormatException>((it) => it.identicalTo(error));
-    await settle();
-
-    final record = records.last;
-    check('${record.message}').equals('✗ - /test.Echo/Echo');
-    check(record).withholds('secret-token');
-    check(record.error).equals('FormatException');
-  });
+      check(record.error).equals('FormatException');
+    });
+  }
 
   test('other non-GrpcError failure is attached as its first line, withheld '
       'values masked longest first before the cut', () async {
     final error = StateError('rejected "Bearer secret\n-token"');
-    final rejecting = _EchoClient(
-      channel,
-      interceptors: [LoggerGrpcInterceptor(), _RejectingInterceptor(error)],
-    );
+    final rejecting = rejectingClient(error);
 
     await check(
       rejecting.echo(
@@ -706,10 +735,7 @@ void main() {
           .throws<GrpcError>();
       await settle();
 
-      check(records.last.error)
-          .isA<GrpcError>()
-          .has((e) => e.message, 'message')
-          .equals('missing');
+      check(records.last.error).grpcMessage.equals('missing');
     });
   }
 
@@ -719,12 +745,7 @@ void main() {
     ('non-GrpcError failure', StateError('upstream $credentialUrl')),
   ]) {
     test('$kind masks a redactKeys query value in a URL it carries', () async {
-      final rejecting = _EchoClient(
-        channel,
-        interceptors: [LoggerGrpcInterceptor(), _RejectingInterceptor(error)],
-      );
-
-      await check(rejecting.echo([0]))
+      await check(rejectingClient(error).echo([0]))
           .throws<Object>((it) => it.identicalTo(error));
       await settle();
 
@@ -749,9 +770,7 @@ void main() {
     ).throws<GrpcError>();
     await settle();
 
-    check(records.last.error)
-        .isA<GrpcError>()
-        .has((e) => e.message, 'message')
+    check(records.last.error).grpcMessage
         .equals('Error making call: Bad state: refresh failed for "***"');
   });
 
@@ -778,9 +797,7 @@ void main() {
 
     final record = records.last;
     check(record).withholds('secret-token');
-    check(record.error)
-        .isA<GrpcError>()
-        .has((e) => e.message, 'message')
+    check(record.error).grpcMessage
         .equals('Error making call: Bad state: refresh failed for "***"');
   });
 
@@ -813,10 +830,7 @@ void main() {
       final record = records.last;
       check(record).withholds('provider-secret');
       check(record).withholds('extra-line-secret');
-      check(record.error)
-          .isA<GrpcError>()
-          .has((e) => e.message, 'message')
-          .equals('Error making call: $type');
+      check(record.error).grpcMessage.equals('Error making call: $type');
     });
   }
 
@@ -838,10 +852,7 @@ void main() {
 
     final record = records.last;
     check(record).withholds('echoed-peer-secret');
-    check(record.error)
-        .isA<GrpcError>()
-        .has((e) => e.message, 'message')
-        .equals('invalid token ***');
+    check(record.error).grpcMessage.equals('invalid token ***');
   });
 
   group('logged bodies with logBodies on:', () {
@@ -994,9 +1005,6 @@ void main() {
       ),
     );
 
-    Future<void> settle() =>
-        Future<void>.delayed(const Duration(milliseconds: 50));
-
     test('failed stream logs warning with status, not done', () async {
       final responses = client.boomStream([0]);
       await check(responses.toList()).throws<GrpcError>(
@@ -1011,18 +1019,7 @@ void main() {
         '⇄ /test.Stream/BoomStream',
         '✗ NOT_FOUND /test.Stream/BoomStream',
       ]);
-      final record = records.last;
-      check(record.level).equals(.warning);
-      check(record.data['error_code']).equals('geo.404');
-      check(record).withholds('secret-session');
-      check('${record.error}')
-        ..contains('NOT_FOUND')
-        ..contains('missing');
-      check(record.error)
-          .isA<GrpcError>()
-          .has((e) => e.trailers, 'trailers')
-          .isNotNull()
-          .isEmpty();
+      check(records.last).isStrippedFailure('NOT_FOUND', 'missing', 'geo.404');
     });
 
     test('clean stream logs the done line exactly once', () async {
@@ -1108,82 +1105,8 @@ void main() {
         '⇄ /test.Stream/CollectBoom',
         '✗ RESOURCE_EXHAUSTED /test.Stream/CollectBoom',
       ]);
-      final record = records.last;
-      check(record.level).equals(.warning);
-      check(record.data['error_code']).equals('geo.507');
-      check(record).withholds('secret-session');
-      check('${record.error}')
-        ..contains('RESOURCE_EXHAUSTED')
-        ..contains('overflow');
-      check(record.error)
-          .isA<GrpcError>()
-          .has((e) => e.trailers, 'trailers')
-          .isNotNull()
-          .isEmpty();
-    });
-
-    test('non-ASCII sensitive value: the peer resets the stream, the value '
-        'stays masked', () async {
-      await check(
-        client.fineStream(
-          [0],
-          options: CallOptions(
-            metadata: {'authorization': 'Bearer sécret-token'},
-          ),
-        ).toList(),
-      ).throws<GrpcError>();
-      await settle();
-
-      check(records.map((r) => '${r.message}')).deepEquals([
-        '⇄ /test.Stream/FineStream',
-        '✗ UNKNOWN /test.Stream/FineStream',
-      ]);
-      check(records.first.data['metadata'])
-          .isA<Map<String, Object?>>()
-          .deepEquals({'authorization': '***'});
-      for (final record in records) {
-        check(record).withholds('sécret');
-      }
-    });
-
-    test('control-char sensitive value is trimmed and masked', () async {
-      await client.fineStream(
-        [0],
-        options: CallOptions(
-          metadata: {'authorization': 'Bearer secret-token\n'},
-        ),
-      ).toList();
-      await settle();
-
-      check(records.map((r) => '${r.message}')).deepEquals([
-        '⇄ /test.Stream/FineStream',
-        '⇄ done /test.Stream/FineStream',
-      ]);
-      check(records.first.data['metadata'])
-          .isA<Map<String, Object?>>()
-          .deepEquals({'authorization': '***'});
-      for (final record in records) {
-        check(record).withholds('secret-token');
-      }
-    });
-
-    test('a FormatException stream failure logs as its type alone', () async {
-      const error = FormatException(
-        'Invalid HTTP header field value: "Bearer secret-token"',
-      );
-      final rejecting = _StreamClient(
-        channel,
-        interceptors: [LoggerGrpcInterceptor(), _RejectingInterceptor(error)],
-      );
-
-      await check(rejecting.fineStream([0]).toList())
-          .throws<FormatException>((it) => it.identicalTo(error));
-      await settle();
-
-      final record = records.last;
-      check('${record.message}').equals('✗ - /test.Stream/FineStream');
-      check(record).withholds('secret-token');
-      check(record.error).equals('FormatException');
+      check(records.last)
+          .isStrippedFailure('RESOURCE_EXHAUSTED', 'overflow', 'geo.507');
     });
 
     test('cancelling client-streaming single logs cancelled at trace, never '

@@ -138,6 +138,9 @@ Interceptor loggerConnectInterceptor({
           await for (final message in messages) {
             yield message;
           }
+          // FIXME(P2, stratalog_connectrpc): a server error after the caller
+          // cancelled is rethrown into the cancel() future; a caller that drops
+          // it gets an uncaught zone error (reproduced in the refactor review).
         } on Object catch (error, stackTrace) {
           logFailure(error, stackTrace);
           rethrow;

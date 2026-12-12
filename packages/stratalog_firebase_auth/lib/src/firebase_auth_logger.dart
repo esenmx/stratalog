@@ -71,6 +71,9 @@ final class FirebaseAuthLogger(
   void _onIdToken(User? user) {
     // Sign-in/out transitions are already logged by _onAuthState; an
     // idToken event with an unchanged uid is a pure token refresh.
+    // FIXME(P2, stratalog_firebase_auth): when authStateChanges fires before
+    // idTokenChanges, _lastUid already equals the new uid, so a plain
+    // sign-in also logs 'ID token refreshed' (read, not executed).
     if (user == null || user.uid != _lastUid) return;
     logger.trace('ID token refreshed', data: {'uid': user.uid});
   }

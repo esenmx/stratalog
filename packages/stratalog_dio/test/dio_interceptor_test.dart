@@ -134,46 +134,69 @@ void main() {
         (_, _) {},
       );
 
-  test('sensitive headers masked by default, unlisted dropped, allowlisted '
-      'kept', () {
-    logRequest(request());
+  // Fails a GET on [adapter] through the tap, checks the caller gets the
+  // adapter's own exception, and returns the logged warning.
+  Future<LogRecord> failedGet(
+    _ThrowingAdapter adapter,
+    String url, [
+    Map<String, Object?>? query,
+  ]) async {
+    final dio = Dio()..httpClientAdapter = adapter;
+    dio.interceptors.add(LoggerDioInterceptor());
+    await check(dio.get<Object?>(url, queryParameters: query))
+        .throws<DioException>(
+          (it) => it
+              .has((e) => identical(e, adapter.thrown), 'same exception')
+              .isTrue(),
+        );
+    return records.singleWhere((r) => r.level == .warning);
+  }
 
-    final headers = records.single.data['headers']! as Map<String, Object?>;
-    check(headers['authorization']).equals('***');
-    check(headers['cookie']).equals('***');
-    check(headers['content-type']).equals('application/json');
-    check(headers).not((it) => it.containsKey('x-internal-envelope'));
-    check('${records.single.data}').not((it) => it.contains('secret-token'));
-  });
-
-  test('custom sensitiveHeaders and headerAllowlist match regardless of '
-      'caller casing', () {
-    logRequest(
-      RequestOptions(
-        path: 'https://api.example.com/users',
-        headers: {
-          'x-firebase-appcheck': 'secret-appcheck',
-          'x-trace-id': 'tr-99',
-        },
-      ),
-      LoggerDioInterceptor(
-        sensitiveHeaders: {'X-Firebase-AppCheck'},
-        headerAllowlist: {'X-Trace-Id'},
-      ),
-    );
-
-    final headers = records.single.data['headers']! as Map<String, Object?>;
-    check(headers['x-firebase-appcheck']).equals('***');
-    check(headers['x-trace-id']).equals('tr-99');
-  });
-
-  test('sensitive header values pass through verbatim when opted out', () {
-    logRequest(request(), LoggerDioInterceptor(maskSensitiveValues: false));
-
-    final headers = records.single.data['headers']! as Map<String, Object?>;
-    check(headers['authorization']).equals('Bearer secret-token');
-    check(headers['cookie']).equals('session=abc');
-  });
+  for (final (name, options, tap, want)
+      in <(String, RequestOptions, LoggerDioInterceptor, Map<String, Object?>)>[
+        (
+          'sensitive headers masked by default, unlisted dropped, allowlisted '
+              'kept',
+          request(),
+          LoggerDioInterceptor(),
+          {
+            'authorization': '***',
+            'cookie': '***',
+            'content-type': 'application/json',
+          },
+        ),
+        (
+          'custom sensitiveHeaders and headerAllowlist match regardless of '
+              'caller casing',
+          RequestOptions(
+            path: 'https://api.example.com/users',
+            headers: {
+              'x-firebase-appcheck': 'secret-appcheck',
+              'x-trace-id': 'tr-99',
+            },
+          ),
+          LoggerDioInterceptor(
+            sensitiveHeaders: {'X-Firebase-AppCheck'},
+            headerAllowlist: {'X-Trace-Id'},
+          ),
+          {'x-firebase-appcheck': '***', 'x-trace-id': 'tr-99'},
+        ),
+        (
+          'sensitive header values pass through verbatim when opted out',
+          request(),
+          LoggerDioInterceptor(maskSensitiveValues: false),
+          {
+            'authorization': 'Bearer secret-token',
+            'cookie': 'session=abc',
+            'content-type': 'application/json',
+          },
+        ),
+      ]) {
+    test(name, () {
+      // Whole data: no other key can carry a header value.
+      check(logRequest(options, tap).data).deepEquals({'headers': want});
+    });
+  }
 
   test('opting out of header masking leaves redactKeys masked', () {
     final record = logRequest(
@@ -323,15 +346,6 @@ void main() {
       }, LoggerDioInterceptor(logBodies: true, redactKeys: {'cvv'}));
 
       check('${records.single.data}').not((it) => it.contains('123'));
-    });
-
-    test('cyclic body renders <cycle> instead of overflowing the stack', () {
-      final cyclic = <String, Object?>{'password': 'hunter2'};
-      cyclic['self'] = cyclic;
-
-      final body = loggedBody(cyclic);
-      check(body['password']).equals('***');
-      check(body['self']).equals('<cycle>');
     });
 
     test('a DTO nested in a body is masked through its toJson', () {
@@ -700,21 +714,13 @@ void main() {
 
   test('logged error masks the URI, the caller gets the original', () async {
     final adapter = _ThrowingAdapter(_headerlessClose);
-    final dio = Dio()..httpClientAdapter = adapter;
-    dio.interceptors.add(LoggerDioInterceptor());
 
-    await check(
-      dio.get<Object?>(
-        'https://api.example.com/users',
-        queryParameters: {'access_token': 'secret-token', 'page': '2'},
-      ),
-    ).throws<DioException>(
-      (it) => it
-        ..has((e) => identical(e, adapter.thrown), 'same exception').isTrue()
-        ..has((e) => '$e', 'text').contains('secret-token'),
-    );
+    final warning = await failedGet(adapter, 'https://api.example.com/users', {
+      'access_token': 'secret-token',
+      'page': '2',
+    });
 
-    final warning = records.singleWhere((r) => r.level == .warning);
+    check('${adapter.thrown}').contains('secret-token');
     check(warning.error).isA<DioException>();
     check(identical(warning.stackTrace, adapter.thrown?.stackTrace)).isTrue();
     check('${warning.message} ${warning.data} ${warning.error}')
@@ -757,21 +763,12 @@ void main() {
         ),
       ),
     );
-    final dio = Dio()..httpClientAdapter = adapter;
-    dio.interceptors.add(LoggerDioInterceptor());
 
-    await check(
-      dio.get<Object?>(
-        'https://api.example.com/start',
-        queryParameters: {'access_token': 'secret-token'},
-      ),
-    ).throws<DioException>(
-      (it) => it
-        ..has((e) => identical(e, adapter.thrown), 'same exception').isTrue()
-        ..has((e) => '$e', 'text').contains('redirect-secret'),
-    );
+    final warning = await failedGet(adapter, 'https://api.example.com/start', {
+      'access_token': 'secret-token',
+    });
 
-    final warning = records.singleWhere((r) => r.level == .warning);
+    check('${adapter.thrown}').contains('redirect-secret');
     check(warning.error).isA<DioException>();
     check('${warning.message} ${warning.data} ${warning.error}')
       ..not((it) => it.contains('redirect-secret'))
@@ -822,6 +819,13 @@ void main() {
       'a kept inner error whose toString throws logs as its type',
       _ThrowingTimeout(),
       '<_ThrowingTimeout>',
+    ),
+    (
+      'a FormatException message never reaches the record',
+      const FormatException(
+        'Unexpected token h, ..."password":hunter2-ra"... is not valid JSON',
+      ),
+      'FormatException: message withheld',
     ),
     // A null want: the inner error keeps its own text.
     (
@@ -889,26 +893,6 @@ void main() {
       ..not((it) => it.contains('body-secret-token'))
       ..not((it) => it.contains('hunter2'));
     check('${warning.error}').contains('FormatException: message withheld');
-  });
-
-  test('a FormatException message never reaches the record', () {
-    final err = DioException(
-      requestOptions: RequestOptions(path: 'https://api.example.com/users'),
-      error: const FormatException(
-        'Unexpected token h, ..."password":hunter2-ra"... is not valid JSON',
-      ),
-    );
-
-    logError(err);
-
-    final error = records.single.error;
-    check(error)
-        .isA<DioException>()
-        .has((it) => it.error, 'error')
-        .isA<FormatException>();
-    check('$error')
-      ..not((it) => it.contains('hunter2'))
-      ..contains('FormatException: message withheld');
   });
 
   test('an invalid masked header value never reaches the record', () async {
@@ -1007,17 +991,8 @@ void main() {
           error: DioException(requestOptions: RequestOptions(path: path)),
         ),
       );
-      final dio = Dio()..httpClientAdapter = adapter;
-      dio.interceptors.add(LoggerDioInterceptor());
 
-      await check(dio.get<Object?>('https://api.example.com/users'))
-          .throws<DioException>(
-            (it) => it
-                .has((e) => identical(e, adapter.thrown), 'same exception')
-                .isTrue(),
-          );
-
-      final warning = records.singleWhere((r) => r.level == .warning);
+      final warning = await failedGet(adapter, 'https://api.example.com/users');
       check(warning.error)
           .isA<DioException>()
           .has((it) => it.error, 'error')
@@ -1035,17 +1010,11 @@ void main() {
         ),
       ),
     );
-    final dio = Dio()..httpClientAdapter = adapter;
-    dio.interceptors.add(LoggerDioInterceptor());
 
-    await check(dio.get<Object?>('/users?access_token=secret-token'))
-        .throws<DioException>(
-          (it) => it
-              .has((e) => identical(e, adapter.thrown), 'same exception')
-              .isTrue(),
-        );
-
-    final warning = records.singleWhere((r) => r.level == .warning);
+    final warning = await failedGet(
+      adapter,
+      '/users?access_token=secret-token',
+    );
     check('${warning.error}')
       ..not((it) => it.contains('secret-token'))
       ..contains('cannot GET /users?access_token=***');

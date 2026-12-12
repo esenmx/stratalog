@@ -141,7 +141,7 @@ final class LoggerQueryInterceptor({
     try {
       final result = await operation();
       logger.trace(
-        '▸ ${_ellipsize(statement)}',
+        '▸ ${clipString(statement, maxStatementChars)}',
         data: {
           if (logArgs && args.isNotEmpty) 'args': args,
           'duration_ms': watch.elapsedMilliseconds,
@@ -151,7 +151,7 @@ final class LoggerQueryInterceptor({
       return result;
     } on Object catch (error, stackTrace) {
       logger.warning(
-        '✗ ${_ellipsize(statement)}',
+        '✗ ${clipString(statement, maxStatementChars)}',
         data: {
           if (logArgs && args.isNotEmpty) 'args': args,
           'duration_ms': watch.elapsedMilliseconds,
@@ -162,10 +162,5 @@ final class LoggerQueryInterceptor({
       );
       rethrow;
     }
-  }
-
-  String _ellipsize(String statement) {
-    final max = maxStatementChars;
-    return max == null ? statement : clipString(statement, max);
   }
 }

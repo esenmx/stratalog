@@ -24,7 +24,7 @@ LoggerDioInterceptor(
   // maskSensitiveValues: false reveals headers and keeps these masked, and
   // query strings are covered regardless of logBodies. String bodies pass
   // through unparsed — cover their endpoints with redactBodyPaths.
-  redactKeys: {...LoggerDioInterceptor.defaultRedactKeys, 'holderName'},
+  redactKeys: {...defaultRedactKeys, 'holderName'},
   // Whole body dropped — request, response and error — for endpoints that
   // are sensitive as such. Keeps covering the next field somebody adds to
   // that payload, which a key list cannot.

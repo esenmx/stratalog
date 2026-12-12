@@ -1,6 +1,7 @@
 import 'package:bloc/bloc.dart';
 import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
+import 'package:stratalog/stratalog.dart';
 import 'package:stratalog_bloc/stratalog_bloc.dart';
 import 'package:test/test.dart';
 
@@ -80,5 +81,16 @@ void main() {
     await cubit.close();
 
     check(messages().first).contains('…(+92 chars)');
+  });
+
+  test('failure caller is the observer hook, not a LogLayer frame', () {
+    final posted = <Map<String, Object?>>[];
+    Chirp.root = ChirpLogger().addWriter(VmStreamWriter(post: posted.add));
+
+    _CounterCubit().fail(Exception('x'));
+
+    check(posted.last)
+      ..has((p) => p['file'], 'file').equals('bloc_logger')
+      ..has((p) => p['method'], 'method').equals('BlocLogger.onError');
   });
 }

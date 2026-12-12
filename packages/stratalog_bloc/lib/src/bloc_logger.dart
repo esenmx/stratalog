@@ -59,13 +59,7 @@ final class const BlocLogger({
 
   @override
   void onError(BlocBase<dynamic> bloc, Object error, StackTrace stackTrace) {
-    logger.log(
-      '✗ ${bloc.runtimeType}',
-      // Exception = expected/recoverable -> warning; Error = programming bug.
-      level: error is Exception ? .warning : .error,
-      error: error,
-      stackTrace: stackTrace,
-    );
+    logger.failure('✗ ${bloc.runtimeType}', error, stackTrace);
     super.onError(bloc, error, stackTrace);
   }
 
@@ -75,9 +69,5 @@ final class const BlocLogger({
     super.onClose(bloc);
   }
 
-  String _short(Object? value) {
-    final max = maxValueLength;
-    final s = '$value';
-    return max == null ? s : clipString(s, max);
-  }
+  String _short(Object? value) => clipString('$value', maxValueLength);
 }

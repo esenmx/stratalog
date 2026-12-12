@@ -38,15 +38,6 @@ void main() {
     ).called(1);
   });
 
-  test('logScreenView mirrors screenName and screenClass', () async {
-    await analytics.logScreenView(screenName: 'Home', screenClass: 'HomePage');
-    final record = records.single;
-    check('${record.message}').equals('screen: Home');
-    check(record.data['screen_class']).equals('HomePage');
-    verify(firebase.logScreenView(screenName: 'Home', screenClass: 'HomePage'))
-        .called(1);
-  });
-
   for (final (label, name, screenClass, parameters, message, data) in [
     (
       'screenClass alone',

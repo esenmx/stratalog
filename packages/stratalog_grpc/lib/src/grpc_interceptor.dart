@@ -54,11 +54,11 @@ final class LoggerGrpcInterceptor({
   /// Only these metadata keys are logged verbatim — a full metadata dump
   /// drowns the log and leaks unlisted credentials attached by interceptors.
   /// Matched case-insensitively.
-  final Set<String> metadataAllowlist = defaultMetadataAllowlist,
+  final Set<String> metadataAllowlist = redact.defaultHeaderAllowlist,
 
   /// Metadata keys affected by [maskSensitiveValues]; when masked they are
   /// logged presence-only as `'***'`. Matched case-insensitively.
-  final Set<String> sensitiveMetadata = defaultSensitiveMetadata,
+  final Set<String> sensitiveMetadata = redact.defaultSensitiveHeaders,
 
   /// Whether to redact [sensitiveMetadata] values. Defaults to `true` — a
   /// bearer token or cookie must never land verbatim in a sink, even the
@@ -92,7 +92,7 @@ final class LoggerGrpcInterceptor({
   /// defines, whose logged shape is keyed by tag numbers, and nothing in a
   /// non-protobuf message, which logs as its unparsed `toString()`: cover
   /// those with [redactBodyPaths].
-  final Set<String> redactKeys = defaultRedactKeys,
+  final Set<String> redactKeys = redact.defaultRedactKeys,
 
   /// Method paths whose bodies are dropped from the log entirely — request
   /// and response alike, logged as `'*** redacted body ***'`. Matched as a
@@ -123,17 +123,6 @@ final class LoggerGrpcInterceptor({
   final Set<String> _redactKeys = {
     for (final key in redactKeys) redact.normalizeRedactKey(key),
   };
-
-  /// Default for [metadataAllowlist].
-  static const Set<String> defaultMetadataAllowlist =
-      redact.defaultHeaderAllowlist;
-
-  /// Default for [sensitiveMetadata].
-  static const Set<String> defaultSensitiveMetadata =
-      redact.defaultSensitiveHeaders;
-
-  /// Default for [redactKeys] — credential-bearing names, already normalized.
-  static const Set<String> defaultRedactKeys = redact.defaultRedactKeys;
 
   static const _callSetupPrefix = 'Error making call: ';
   static const _minPeerMaskLength = 8;
@@ -347,6 +336,9 @@ final class LoggerGrpcInterceptor({
     if (redactBodyPaths.any(path.contains)) {
       return redact.redactedBodyPlaceholder;
     }
+    // FIXME(P2, stratalog_grpc): toString() and redactData run outside the
+    // try, so with logBodies on a throwing toString fails the RPC itself;
+    // the connectrpc copy logs '<unloggable body: T>' instead.
     if (message is! GeneratedMessage) return message.toString();
     final Object? shape;
     try {

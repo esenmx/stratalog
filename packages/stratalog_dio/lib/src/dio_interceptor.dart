@@ -48,12 +48,12 @@ final class LoggerDioInterceptor({
   /// Only these header values are ever logged verbatim — a full header dump
   /// drowns the log and leaks anything a downstream interceptor attaches.
   /// Matched case-insensitively.
-  final Set<String> headerAllowlist = defaultHeaderAllowlist,
+  final Set<String> headerAllowlist = redact.defaultHeaderAllowlist,
 
   /// Logged presence-only as `'***'`: the value (a bearer token, cookie,
   /// app-check token) must never land in a sink — even the debug console.
   /// Matched case-insensitively.
-  final Set<String> sensitiveHeaders = defaultSensitiveHeaders,
+  final Set<String> sensitiveHeaders = redact.defaultSensitiveHeaders,
 
   /// Keys whose values are replaced with `'***'` wherever they appear: at any
   /// depth of a JSON request, response or error body, and in query
@@ -66,7 +66,7 @@ final class LoggerDioInterceptor({
   /// leaves these keys masked. Query strings are covered regardless of
   /// [logBodies]. Pass an empty set to log verbatim. String bodies pass
   /// through unparsed — cover their endpoints with [redactBodyPaths].
-  final Set<String> redactKeys = defaultRedactKeys,
+  final Set<String> redactKeys = redact.defaultRedactKeys,
 
   /// Request paths whose bodies are dropped from the log entirely — request,
   /// response and error alike. Matched as a substring of the resolved
@@ -103,17 +103,6 @@ final class LoggerDioInterceptor({
   final Set<String> _redactKeys = {
     for (final key in redactKeys) redact.normalizeRedactKey(key),
   };
-
-  /// Default for [headerAllowlist].
-  static const Set<String> defaultHeaderAllowlist =
-      redact.defaultHeaderAllowlist;
-
-  /// Default for [sensitiveHeaders].
-  static const Set<String> defaultSensitiveHeaders =
-      redact.defaultSensitiveHeaders;
-
-  /// Default for [redactKeys] — credential-bearing names, already normalized.
-  static const Set<String> defaultRedactKeys = redact.defaultRedactKeys;
 
   static const _withheld = 'message withheld';
   static const _maxErrorDepth = 4;

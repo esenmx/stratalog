@@ -66,8 +66,6 @@ final class AppRouterObserver({
     final name = route.settings.name ?? '${route.runtimeType}';
     final rawArgs = route.settings.arguments;
     if (rawArgs == null) return '$name{}';
-    final max = maxArgumentLength;
-    final args = max == null ? '$rawArgs' : clipString('$rawArgs', max);
-    return '$name{$args}';
+    return '$name{${clipString('$rawArgs', maxArgumentLength)}}';
   }
 }

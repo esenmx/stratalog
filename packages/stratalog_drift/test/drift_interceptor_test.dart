@@ -72,6 +72,7 @@ void main() {
     final insert = record('▸ INSERT');
     check(insert.data['args']).isA<List<Object?>>().deepEquals([7]);
     check(insert.data['duration_ms']).isA<int>();
+    check(insert.data['row_id']).equals(7);
 
     check(record('▸ SELECT').data['rows']).equals(1);
   });
@@ -137,44 +138,40 @@ void main() {
   });
 
   group('logArgs false reduces a failure to its type and engine message', () {
-    test('on a failing statement', () async {
-      await reopen(LoggerQueryInterceptor(logArgs: false));
-      await db.customStatement('CREATE TABLE t (secret TEXT UNIQUE)');
-      await insertSecret();
-
-      await check(insertSecret()).throws<SqliteException>(
-        (it) => it.has((e) => '$e', 'toString()').contains('hunter2'),
-      );
-      check(record('✗')).withholds(
-        'hunter2',
-        error:
-            'SqliteException(2067): while executing statement, UNIQUE '
-            'constraint failed: t.secret, constraint failed (code 2067)',
-      );
-    });
-
-    test('on a failing batch', () async {
-      await reopen(LoggerQueryInterceptor(logArgs: false));
-      await db.customStatement('CREATE TABLE t (secret TEXT UNIQUE)');
-
-      await check(
-        db.batch((batch) {
+    for (final (label, fail) in [
+      (
+        'on a failing statement',
+        () async {
+          await insertSecret();
+          await insertSecret();
+        },
+      ),
+      (
+        'on a failing batch',
+        () => db.batch((batch) {
           for (var i = 0; i < 2; i++) {
             batch.customStatement('INSERT INTO t (secret) VALUES (?)', [
               'hunter2',
             ]);
           }
         }),
-      ).throws<SqliteException>(
-        (it) => it.has((e) => '$e', 'toString()').contains('hunter2'),
-      );
-      check(record('✗')).withholds(
-        'hunter2',
-        error:
-            'SqliteException(2067): while executing statement, UNIQUE '
-            'constraint failed: t.secret, constraint failed (code 2067)',
-      );
-    });
+      ),
+    ]) {
+      test(label, () async {
+        await reopen(LoggerQueryInterceptor(logArgs: false));
+        await db.customStatement('CREATE TABLE t (secret TEXT UNIQUE)');
+
+        await check(fail()).throws<SqliteException>(
+          (it) => it.has((e) => '$e', 'toString()').contains('hunter2'),
+        );
+        check(record('✗')).withholds(
+          'hunter2',
+          error:
+              'SqliteException(2067): while executing statement, UNIQUE '
+              'constraint failed: t.secret, constraint failed (code 2067)',
+        );
+      });
+    }
 
     test('keeps the message of a failure without bound values', () async {
       await reopen(LoggerQueryInterceptor(logArgs: false));

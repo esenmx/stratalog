@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:io' as io show HttpClient;
@@ -167,18 +168,30 @@ StreamRequest<String, String> _streamRequest([String path = _bar]) =>
       const _NeverAborts(),
     );
 
+AnyFn<I, O> _replies<I extends Object, O extends Object>(O message) =>
+    (request) async =>
+        UnaryResponse(request.spec, Headers(), message, Headers());
+
+AnyFn<String, String> _streams(
+  Stream<String> messages, {
+  Headers? headers,
+  Headers? trailers,
+}) =>
+    (request) async => StreamResponse(
+      request.spec,
+      headers ?? Headers(),
+      messages,
+      trailers ?? Headers(),
+    );
+
 void main() {
   late List<LogRecord> records;
 
   setUp(() {
     records = [];
     Chirp.root = ChirpLogger().addWriter(DelegatedChirpWriter(records.add));
+    addTearDown(() => Chirp.root = null);
   });
-
-  tearDown(() => Chirp.root = null);
-
-  Future<Response<String, String>> ok(Request<String, String> request) async =>
-      UnaryResponse(request.spec, Headers(), 'pong', Headers());
 
   /// Runs one call failing with [thrown] — unary, or a stream erroring on its
   /// first event (after one message when [messageFirst]) — checks the caller
@@ -216,7 +229,7 @@ void main() {
 
   test('success logs procedure with duration at trace', () async {
     final interceptor = loggerConnectInterceptor();
-    final wrapped = interceptor<String, String>(ok);
+    final wrapped = interceptor<String, String>(_replies('pong'));
 
     final response = await wrapped(_request());
 
@@ -241,13 +254,9 @@ void main() {
       'items': List.generate(150, (i) => 'item_$i'),
     };
 
-    Future<Response<_BigMessage, _BigMessage>> okBig(
-      Request<_BigMessage, _BigMessage> request,
-    ) async => UnaryResponse(request.spec, Headers(), message, Headers());
-
     final wrapped = loggerConnectInterceptor(
       logBodies: true,
-    )<_BigMessage, _BigMessage>(okBig);
+    )<_BigMessage, _BigMessage>(_replies(message));
     await wrapped(_unary(_bigSpec, message));
 
     check(records.first.data['request_body']! as Map<String, Object?>)
@@ -289,7 +298,7 @@ void main() {
         ),
       ]) {
     test(name, () async {
-      await tap<String, String>(ok)(_request(headers: headers));
+      await tap<String, String>(_replies('pong'))(_request(headers: headers));
 
       // Whole data: no other key can carry a header value.
       check(records.first.data).deepEquals({'headers': want});
@@ -371,11 +380,9 @@ void main() {
   test('logBodies defaults to false and pins the release shape — no body keys '
       'ever', () async {
     final message = _BigMessage()..text = 'user-payload';
-    Future<Response<_BigMessage, _BigMessage>> okBig(
-      Request<_BigMessage, _BigMessage> request,
-    ) async => UnaryResponse(request.spec, Headers(), message, Headers());
-
-    final wrapped = loggerConnectInterceptor()<_BigMessage, _BigMessage>(okBig);
+    final wrapped = loggerConnectInterceptor()<_BigMessage, _BigMessage>(
+      _replies(message),
+    );
     await wrapped(_unary(_bigSpec, message));
 
     check(records.map((r) => '${r.message}')).deepEquals([
@@ -405,12 +412,9 @@ void main() {
   });
 
   test('stream call logs only the request arrow at headers', () async {
-    Future<Response<String, String>> okStream(
-      Request<String, String> request,
-    ) async =>
-        StreamResponse(request.spec, Headers(), const .empty(), Headers());
-
-    final wrapped = loggerConnectInterceptor()<String, String>(okStream);
+    final wrapped = loggerConnectInterceptor()<String, String>(
+      _streams(const .empty()),
+    );
     await wrapped(_streamRequest());
 
     // Protocol.stream completes the future at headers-received — the
@@ -423,16 +427,9 @@ void main() {
       'pass by reference', () async {
     final headers = Headers()..add('x-init', 'h1');
     final trailers = Headers()..add('x-trailer', 't1');
-    Future<Response<String, String>> okStream(
-      Request<String, String> request,
-    ) async => StreamResponse(
-      request.spec,
-      headers,
-      .fromIterable(['a', 'b']),
-      trailers,
+    final wrapped = loggerConnectInterceptor()<String, String>(
+      _streams(.fromIterable(['a', 'b']), headers: headers, trailers: trailers),
     );
-
-    final wrapped = loggerConnectInterceptor()<String, String>(okStream);
     final response =
         await wrapped(_streamRequest()) as StreamResponse<String, String>;
 
@@ -446,18 +443,43 @@ void main() {
     check(records.last.data['duration_ms']).isA<int>();
   });
 
-  test('stream calls log no bodies even with logBodies on', () async {
-    Future<Response<String, String>> okStream(
-      Request<String, String> request,
-    ) async => StreamResponse(
-      request.spec,
-      Headers(),
-      .fromIterable(['a']),
-      Headers(),
-    );
+  for (final (after, send, want)
+      in <(String, void Function(StreamController<String>), List<String>)>[
+        ('nothing', (_) {}, ['⇄ $_bar']),
+        ('another message', (c) => c.add('b'), ['⇄ $_bar']),
+        ('a server close', (c) => c.close(), ['⇄ $_bar', '⇄ done $_bar']),
+        (
+          'a server error',
+          (c) => c.addError(StateError('boom')),
+          ['⇄ $_bar', '✗ - $_bar'],
+        ),
+      ]) {
+    test('stream subscription cancel, then $after, logs ${want.length} '
+        'line(s)', () async {
+      final source = StreamController<String>();
+      addTearDown(source.close);
+      final wrapped = loggerConnectInterceptor()<String, String>(
+        _streams(source.stream),
+      );
+      final response =
+          await wrapped(_streamRequest()) as StreamResponse<String, String>;
+      final subscription = response.message.listen((_) {});
+      source.add('a');
+      await pumpEventQueue();
 
+      // Never completes until the next server event; a post-cancel server
+      // error rejects it (the tap rethrows), so it is not awaited.
+      subscription.cancel().ignore();
+      send(source);
+      await pumpEventQueue();
+
+      check(records.map((r) => '${r.message}')).deepEquals(want);
+    });
+  }
+
+  test('stream calls log no bodies even with logBodies on', () async {
     final wrapped = loggerConnectInterceptor(logBodies: true)<String, String>(
-      okStream,
+      _streams(.fromIterable(['a'])),
     );
     final response =
         await wrapped(_streamRequest()) as StreamResponse<String, String>;
@@ -548,18 +570,6 @@ void main() {
         }
       });
     }
-
-    test('stream: ConnectException wrapping a body', () async {
-      final record = await failingCall(
-        ConnectException.from(
-          const FormatException('Bad JSON', '{"token": "secret-body"}'),
-          .internal,
-        ),
-        stream: true,
-      );
-      check(recordText(record)).not((it) => it.contains('secret'));
-      check('${record.error}').equals('[internal] FormatException');
-    });
 
     for (final (name, body) in [
       ('malformed JSON', '{"text": secret-body}'),
