@@ -1,10 +1,11 @@
 import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
 import 'package:stratalog/stratalog.dart';
+import 'package:test/fake.dart';
 import 'package:test/test.dart';
 
 final class _FakeReporter implements CrashReporter {
-  final errors = <(Object, String?, bool)>[];
+  final errors = <(Object, String?, bool, StackTrace?)>[];
   final breadcrumbs = <(String, Map<String, Object?>?)>[];
 
   @override
@@ -14,7 +15,7 @@ final class _FakeReporter implements CrashReporter {
     String? reason,
     bool fatal = false,
   }) {
-    errors.add((error, reason, fatal));
+    errors.add((error, reason, fatal, stackTrace));
   }
 
   @override
@@ -22,20 +23,14 @@ final class _FakeReporter implements CrashReporter {
       breadcrumbs.add((message, data));
 }
 
-final class _ThrowingReporter implements CrashReporter {
-  @override
-  void recordError(
-    Object error,
-    StackTrace? stackTrace, {
-    String? reason,
-    bool fatal = false,
-  }) {
-    throw StateError('backend not initialized'); // an Error, not Exception
-  }
+/// Every member throws [UnimplementedError] — an Error, not an Exception.
+final class _ThrowingReporter extends Fake implements CrashReporter;
 
+/// Every member returns a future that rejects.
+final class _RejectingReporter implements CrashReporter {
   @override
-  void addBreadcrumb(String message, {Map<String, Object?>? data}) =>
-      throw StateError('nope');
+  Future<void> noSuchMethod(Invocation invocation) =>
+      .error(StateError('sdk unreachable'));
 }
 
 void main() {
@@ -48,18 +43,18 @@ void main() {
 
   test('errors report, lower levels breadcrumb, trace is dropped', () {
     final reporter = _FakeReporter();
+    final stack = StackTrace.current;
     loggerWith(CrashReporterWriter(reporter))
       ..trace('ignored')
       ..info('breadcrumb me')
-      ..error('boom', error: Exception('x'))
+      ..error('boom', error: Exception('x'), stackTrace: stack)
       ..wtf('fatal boom', error: Exception('y'));
 
     check(reporter.breadcrumbs.map((b) => b.$1))
         .deepEquals(['[Auth/info] breadcrumb me']);
-    check(reporter.errors).length.equals(2);
-    check(reporter.errors[0].$2).equals('[Auth] boom');
-    check(reporter.errors[0].$3).isFalse();
-    check(reporter.errors[1].$3).isTrue(); // above error -> fatal
+    check(reporter.errors.map((e) => (e.$2, e.$3)))
+        .deepEquals([('[Auth] boom', false), ('[Auth] fatal boom', true)]);
+    check(reporter.errors.first.$4).identicalTo(stack);
   });
 
   test('breadcrumbs carry record data; empty data maps to null', () {
@@ -87,10 +82,6 @@ void main() {
     stats['attempt'] = 2;
 
     final captured = reporter.breadcrumbs.single.$2;
-    check(
-      identical(captured, stats),
-      because: 'writer must hand the SDK a snapshot, not the live caller map',
-    ).isFalse();
     check(captured).isNotNull().deepEquals({'attempt': 1});
   });
 
@@ -108,21 +99,12 @@ void main() {
           shouldReport: (r) => r.error is! FormatException,
         ),
       )
+      ..info('crumb', error: const FormatException())
       ..error('expected', error: const FormatException())
       ..error('unexpected', error: Exception('x'));
 
-    check(reporter.errors).length.equals(1);
+    check(reporter.breadcrumbs.single.$1).equals('[Auth/info] crumb');
     check(reporter.errors.single.$2).equals('[Auth] unexpected');
-  });
-
-  test('breadcrumbLevel null disables breadcrumbs entirely', () {
-    final reporter = _FakeReporter();
-    loggerWith(CrashReporterWriter(reporter, breadcrumbLevel: null))
-      ..info('nope')
-      ..error('yes');
-
-    check(reporter.breadcrumbs).isEmpty();
-    check(reporter.errors).length.equals(1);
   });
 
   test('reportLevel: .warning reports warnings non-fatal, only wtf fatal', () {
@@ -142,9 +124,12 @@ void main() {
       reportLevel: .warning,
       breadcrumbLevel: null,
     );
-    loggerWith(writer).warning('reported');
+    loggerWith(writer)
+      ..info('nope')
+      ..warning('reported');
 
     check(writer.minLogLevel).equals(.warning);
+    check(reporter.breadcrumbs).isEmpty();
     check(reporter.errors.map((e) => e.$2)).deepEquals(['[Auth] reported']);
   });
 
@@ -152,5 +137,12 @@ void main() {
     final logger = loggerWith(CrashReporterWriter(_ThrowingReporter()));
     check(() => logger.error('boom')).returnsNormally();
     check(() => logger.info('crumb')).returnsNormally();
+  });
+
+  test('a rejected reporter future never surfaces as a zone error', () async {
+    loggerWith(CrashReporterWriter(_RejectingReporter()))
+      ..error('boom')
+      ..info('crumb');
+    await pumpEventQueue(); // an uncaught error fails the test here
   });
 }

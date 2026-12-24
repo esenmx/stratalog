@@ -69,7 +69,7 @@ configureLogging(writers: [
 ]);
 ```
 
-Adapter throws are swallowed by design — a log call must never crash the app (uninitialized Firebase/Sentry degrades to no-op). Other backends: implement 2-method `CrashReporter`.
+Adapter throws and rejected futures are swallowed by design — a log call must never crash the app (uninitialized Firebase/Sentry degrades to no-op). Other backends: implement 2-method `CrashReporter`, returning the SDK future from both (a dropped one rejects as an uncaught zone error).
 
 ## Proto name stripping & release body discipline
 

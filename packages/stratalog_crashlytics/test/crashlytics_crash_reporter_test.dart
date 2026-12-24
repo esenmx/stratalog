@@ -1,6 +1,3 @@
-import 'dart:async';
-
-import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,23 +21,23 @@ void main() {
 
   tearDown(() => Chirp.root = null);
 
-  // Matches recordError on the given values, any other argument wildcarded.
-  Future<void> recordError({Object? error, String? reason, bool? fatal}) =>
-      crashlytics.recordError(
-        error ?? any,
-        any,
-        reason: reason ?? anyNamed('reason'),
-        fatal: fatal ?? anyNamed('fatal'),
-        information: anyNamed('information'),
-        printDetails: anyNamed('printDetails'),
-      );
+  // Matches recordError on the given value, any other argument wildcarded.
+  Future<void> recordError({bool? fatal}) => crashlytics.recordError(
+    any,
+    any,
+    reason: anyNamed('reason'),
+    fatal: fatal ?? anyNamed('fatal'),
+    information: anyNamed('information'),
+    printDetails: anyNamed('printDetails'),
+  );
 
   test('error record forwards with reason and non-fatal', () {
     final boom = Exception('boom');
-    LogLayer.auth.error('Refresh failed', error: boom);
+    final stack = StackTrace.current;
+    LogLayer.auth.error('Refresh failed', error: boom, stackTrace: stack);
 
     verify(
-      recordError(error: boom, reason: '[Auth] Refresh failed', fatal: false),
+      crashlytics.recordError(boom, stack, reason: '[Auth] Refresh failed'),
     ).called(1);
   });
 
@@ -71,29 +68,13 @@ void main() {
     ).called(1);
   });
 
-  for (final (method, call, emit) in [
-    (
-      'recordError',
-      recordError,
-      () => LogLayer.app.error('boom', error: Exception('x')),
-    ),
-    (
-      'log',
-      () => crashlytics.log(any),
-      () => LogLayer.network.info('token refreshed'),
-    ),
-  ]) {
-    test('a rejected $method future never surfaces as a zone error', () async {
-      when(call())
-          .thenAnswer((_) => Future<void>.error(StateError('sdk unreachable')));
-      final uncaught = <Object>[];
+  test('a rejected SDK future never surfaces as a zone error', () async {
+    Future<void> reject(Invocation _) => .error(StateError('sdk unreachable'));
+    when(recordError()).thenAnswer(reject);
+    when(crashlytics.log(any)).thenAnswer(reject);
 
-      await runZonedGuarded(() async {
-        emit();
-        await Future<void>.delayed(.zero);
-      }, (error, stackTrace) => uncaught.add(error));
-
-      check(uncaught).isEmpty();
-    });
-  }
+    LogLayer.app.error('boom');
+    LogLayer.network.info('token refreshed');
+    await pumpEventQueue(); // an uncaught error fails the test here
+  });
 }

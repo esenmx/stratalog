@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:checks/checks.dart';
@@ -34,18 +33,21 @@ void main() {
     await Sentry.close();
   });
 
-  // captureException is fired unawaited by the adapter; give the hub's task
-  // queue a beat before asserting.
+  // CrashReporterWriter never awaits the adapter's future; give the hub's
+  // task queue a beat before asserting.
   Future<void> settle() => Future<void>.delayed(.zero);
 
   test('error record becomes a Sentry event with the thrown error', () async {
     final boom = Exception('boom');
-    LogLayer.auth.error('Refresh failed', error: boom);
+    final stack = StackTrace.fromString('#0 refresh (package:app/a.dart:7:3)');
+    LogLayer.auth.error('Refresh failed', error: boom, stackTrace: stack);
     await settle();
 
     check(captured).length.equals(1);
     check(captured.single.throwable).equals(boom);
     check(captured.single.level).equals(.error);
+    check(captured.single.exceptions?.single.stackTrace?.frames.last.function)
+        .equals('refresh');
   });
 
   group('serialized event carries layer and message', () {
@@ -82,29 +84,14 @@ void main() {
   });
 
   test('info records become breadcrumbs on the next event', () async {
-    LogLayer.network.info('token refreshed');
-    LogLayer.network.error('boom', error: Exception('x'));
-    await settle();
-
-    final crumbs = captured.single.breadcrumbs ?? [];
-    check(crumbs.map((b) => b.message ?? ''))
-        .contains('[Network/info] token refreshed');
-  });
-
-  test('breadcrumb carries the record data map', () async {
-    LogLayer.network.info(
-      '✗ NOT_FOUND /geo.v1.GeoService/GetCity',
-      data: {'duration_ms': 12, 'error_code': 'geo.404'},
-    );
+    LogLayer.network.info('token refreshed', data: {'duration_ms': 12});
     LogLayer.network.error('boom', error: Exception('x'));
     await settle();
 
     final crumb = (captured.single.breadcrumbs ?? []).singleWhere(
-      (b) => (b.message ?? '').contains('GetCity'),
+      (b) => b.message == '[Network/info] token refreshed',
     );
-    check(crumb.data)
-        .isNotNull()
-        .deepEquals({'duration_ms': 12, 'error_code': 'geo.404'});
+    check(crumb.data).isNotNull().deepEquals({'duration_ms': 12});
   });
 
   test('uninitialized hub no-ops instead of throwing', () async {
@@ -113,40 +100,20 @@ void main() {
         .returnsNormally();
   });
 
-  for (final (name, arm, emit)
-      in <(String, void Function(SentryOptions), void Function())>[
-        (
-          'captureException',
-          (o) => o.beforeSend = (event, hint) => throw StateError('sdk down'),
-          () => LogLayer.app.error('boom', error: Exception('x')),
-        ),
-        (
-          'addBreadcrumb',
-          (o) => o.beforeBreadcrumb = (crumb, hint) => throw StateError('down'),
-          () => LogLayer.network.info('token refreshed'),
-        ),
-      ]) {
-    test('a rejected $name future never surfaces as a zone error', () async {
-      await Sentry.close();
-      await Sentry.init((options) {
-        options
-          ..dsn = 'https://public@sentry.example.com/1'
-          // automatedTestMode is the SDK's own documented seam for making a
-          // user-closure exception rethrow instead of being swallowed —
-          // without it, the hub always self-catches and this bug is
-          // unreachable through public API.
-          // ignore: invalid_use_of_internal_member
-          ..automatedTestMode = true;
-        arm(options);
-      });
-      final uncaught = <Object>[];
-
-      await runZonedGuarded(() async {
-        emit();
-        await settle();
-      }, (error, stackTrace) => uncaught.add(error));
-
-      check(uncaught).isEmpty();
+  test('a rejected SDK future never surfaces as a zone error', () async {
+    await Sentry.init((options) {
+      options
+        ..dsn = 'https://public@sentry.example.com/1'
+        ..beforeSend = ((event, hint) => throw StateError('sdk down'))
+        ..beforeBreadcrumb = ((crumb, hint) => throw StateError('sdk down'))
+        // The SDK's own documented seam for rethrowing what a user closure
+        // throws; without it the hub self-catches and nothing rejects.
+        // ignore: invalid_use_of_internal_member
+        ..automatedTestMode = true;
     });
-  }
+
+    LogLayer.app.error('boom');
+    LogLayer.network.info('token refreshed');
+    await settle(); // an uncaught error fails the test here
+  });
 }

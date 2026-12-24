@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:chirp/chirp.dart';
 
 import 'package:stratalog/src/snapshot.dart';
@@ -6,6 +8,10 @@ import 'package:stratalog/src/snapshot.dart';
 /// whichever SDK it uses (Crashlytics, Sentry, Datadog, ...). Keeps this
 /// package free of any vendor dependency.
 ///
+/// Return the backend's future from both methods: [CrashReporterWriter]
+/// swallows its rejection. A future the adapter drops instead rejects as an
+/// uncaught zone error.
+///
 /// Crashlytics: `CrashlyticsCrashReporter` in `stratalog_crashlytics`.
 ///
 /// Sentry: `SentryCrashReporter` in `stratalog_sentry`. A Sentry `Hint` is
@@ -13,7 +19,7 @@ import 'package:stratalog/src/snapshot.dart';
 /// event.
 abstract interface class CrashReporter {
   /// Forward a report-worthy record to the backend.
-  void recordError(
+  FutureOr<void> recordError(
     Object error,
     StackTrace? stackTrace, {
     String? reason,
@@ -25,7 +31,7 @@ abstract interface class CrashReporter {
   /// that means method paths, status/error codes, durations, entity ids;
   /// never message bodies (network taps keep bodies out of release records
   /// by default — see their `logBodies`).
-  void addBreadcrumb(String message, {Map<String, Object?>? data});
+  FutureOr<void> addBreadcrumb(String message, {Map<String, Object?>? data});
 }
 
 /// Bridges the log stream into a [CrashReporter]:
@@ -43,8 +49,8 @@ abstract interface class CrashReporter {
 /// CrashReporterWriter(reporter, shouldReport: (r) => r.error is! Failure)
 /// ```
 ///
-/// Reporter exceptions are swallowed: a logging call must never take the
-/// app down because the crash SDK is unavailable.
+/// Reporter throws and rejected futures are swallowed: a logging call must
+/// never take the app down because the crash SDK is unavailable.
 final class CrashReporterWriter(
   /// Backend adapter all records are forwarded to.
   final CrashReporter reporter, {
@@ -64,10 +70,11 @@ final class CrashReporterWriter(
 
   @override
   void write(LogRecord record) {
+    FutureOr<void> sent;
     try {
       if (record.level >= reportLevel) {
         if (_shouldReport?.call(record) ?? true) {
-          reporter.recordError(
+          sent = reporter.recordError(
             record.error ?? '${record.message}',
             record.stackTrace,
             reason: '[${record.loggerName ?? 'root'}] ${record.message}',
@@ -75,7 +82,7 @@ final class CrashReporterWriter(
           );
         }
       } else if (breadcrumbLevel != null) {
-        reporter.addBreadcrumb(
+        sent = reporter.addBreadcrumb(
           '[${record.loggerName ?? 'root'}/${record.level.name}] '
           '${record.message}',
           // record.data aliases the caller's live map (chirp hands writers
@@ -87,5 +94,6 @@ final class CrashReporterWriter(
     } on Object catch (_) {
       // Crash backend unavailable — drop the forward, never the app.
     }
+    if (sent is Future<void>) sent.ignore();
   }
 }

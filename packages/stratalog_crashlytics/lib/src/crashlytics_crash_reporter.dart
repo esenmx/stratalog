@@ -22,20 +22,16 @@ final class const CrashlyticsCrashReporter([
   FirebaseCrashlytics get _instance => _crashlytics ?? .instance;
 
   @override
-  void recordError(
+  Future<void> recordError(
     Object error,
     StackTrace? stackTrace, {
     String? reason,
     bool fatal = false,
-  }) {
-    _instance
-        .recordError(error, stackTrace, reason: reason, fatal: fatal)
-        .ignore();
-  }
+  }) => _instance.recordError(error, stackTrace, reason: reason, fatal: fatal);
 
   @override
-  void addBreadcrumb(String message, {Map<String, Object?>? data}) {
+  Future<void> addBreadcrumb(String message, {Map<String, Object?>? data}) {
     // Crashlytics breadcrumbs are single strings — inline the data map.
-    _instance.log(data == null ? message : '$message $data').ignore();
+    return _instance.log(data == null ? message : '$message $data');
   }
 }

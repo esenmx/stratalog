@@ -129,7 +129,7 @@ configureLogging(crashReporter: const CrashlyticsCrashReporter());
 // or: configureLogging(crashReporter: const SentryCrashReporter());
 ```
 
-Any other backend is a 2-method `CrashReporter` implementation away.
+Any other backend is a 2-method `CrashReporter` implementation away. Return the SDK's future from both methods: `CrashReporterWriter` swallows its rejection, while a future you drop surfaces as an uncaught zone error.
 
 `error`+ records become reports (`critical`/`wtf` → `fatal: true`), `info`+ records become breadcrumbs — message plus the record's structured `data:` map. Tune thresholds or veto expected failures by constructing the writer yourself:
 

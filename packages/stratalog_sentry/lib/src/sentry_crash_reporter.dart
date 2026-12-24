@@ -19,13 +19,13 @@ final class SentryCrashReporter implements CrashReporter {
   const new();
 
   @override
-  void recordError(
+  Future<void> recordError(
     Object error,
     StackTrace? stackTrace, {
     String? reason,
     bool fatal = false,
   }) {
-    Sentry.captureException(
+    return Sentry.captureException(
       error,
       stackTrace: stackTrace,
       hint: reason == null ? null : .withMap({'reason': reason}),
@@ -35,11 +35,10 @@ final class SentryCrashReporter implements CrashReporter {
           await scope.setContexts('stratalog', {'reason': reason});
         }
       },
-    ).ignore();
+    );
   }
 
   @override
-  void addBreadcrumb(String message, {Map<String, Object?>? data}) {
-    Sentry.addBreadcrumb(.new(message: message, data: data)).ignore();
-  }
+  Future<void> addBreadcrumb(String message, {Map<String, Object?>? data}) =>
+      Sentry.addBreadcrumb(.new(message: message, data: data));
 }
