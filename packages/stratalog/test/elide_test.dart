@@ -23,20 +23,6 @@ final class _CaptureFormatter extends ChirpFormatter {
   void format(LogRecord record, MessageBuffer buffer) => seen = record;
 }
 
-/// [elideJson] typed to its map result — the one place the necessary
-/// non-null cast lives.
-Map<Object?, Object?> _elideMap(
-  Object? value, {
-  int maxStringChars = 1024,
-  int maxArrayItems = 32,
-}) =>
-    elideJson(
-          value,
-          maxStringChars: maxStringChars,
-          maxArrayItems: maxArrayItems,
-        )!
-        as Map<Object?, Object?>;
-
 void main() {
   group('clipString', () {
     test('keeps strings within the cap', () {
@@ -58,65 +44,42 @@ void main() {
     });
   });
 
-  group('elideJson', () {
-    test('preserves map shape and every key', () {
-      check(_elideMap({'a': 1, 'b': 2}).keys).deepEquals(['a', 'b']);
-    });
-
-    test('keeps keepKeys verbatim past every cap', () {
-      final blob = 'A' * 2000; // long + base64-ish → would normally elide
-      check(_elideMap({'id': blob}, maxStringChars: 8)['id']).equals(blob);
-    });
-
+  group('elideData values', () {
     test('elides a base64/binary blob to a size summary', () {
-      check(_elideMap({'avatar': 'A' * 600})['avatar'])
+      check(elideData({'avatar': 'A' * 600})['avatar'])
           .equals('<600-char blob elided>');
     });
 
     test('elides a data URI', () {
       final uri = 'data:image/png;base64,${'Z' * 80}';
-      check(_elideMap({'img': uri})['img'])
+      check(elideData({'img': uri})['img'])
           .equals('<${uri.length}-char blob elided>');
     });
 
     test('long prose clips instead of blob-eliding', () {
       final prose = 'hello world ' * 60; // 720 chars, past the blob floor
-      check(_elideMap({'note': prose}, maxStringChars: 8)['note'])
+      check(elideData({'note': prose}, const .new(maxStringChars: 8))['note'])
           .equals('hello wo…(+712 chars)');
     });
 
     test('a data URI of 64 chars or fewer is kept', () {
       final uri = 'data:${'Z' * 59}';
-      check(_elideMap({'img': uri})['img']).equals(uri);
+      check(elideData({'img': uri})['img']).equals(uri);
     });
 
     test('summarizes TypedData instead of boxing bytes as an Iterable', () {
       final bytes = Uint8List.fromList(.filled(64, 7));
-      check(_elideMap({'raw': bytes})['raw']).equals('<64-byte blob elided>');
-    });
-
-    test('truncates a long list with a remainder marker', () {
-      final out = _elideMap({
-        'items': List<int>.generate(50, (i) => i),
-      }, maxArrayItems: 10);
-      final items = out['items']! as List<Object?>;
-      check(items.length).equals(11);
-      check(items.first).equals(0);
-      check(items.last).equals('…(+40 more)');
+      check(elideData({'raw': bytes})['raw']).equals('<64-byte blob elided>');
     });
 
     test('list elements elide with the same budget and keepKeys', () {
-      final out = _elideMap(
-        {
-          'items': [
-            'x' * 100,
-            {'id': 'A' * 2000},
-            [1, 2, 3, 4],
-          ],
-        },
-        maxStringChars: 8,
-        maxArrayItems: 3,
-      );
+      final out = elideData({
+        'items': [
+          'x' * 100,
+          {'id': 'A' * 2000},
+          [1, 2, 3, 4],
+        ],
+      }, const .new(maxStringChars: 8, maxArrayItems: 3));
       check(out['items']).isA<List<Object?>>().deepEquals([
         '${'x' * 8}…(+92 chars)',
         {'id': 'A' * 2000},
@@ -125,63 +88,24 @@ void main() {
     });
 
     test('passes numbers, bools and null through untouched', () {
-      final out = _elideMap({'n': 42, 'b': true, 'z': null});
-      check(out['n']).equals(42);
-      check(out['b']).equals(true);
-      check(out['z']).isNull();
-    });
-
-    test('a giant leaf never evicts its siblings', () {
-      // The user's exact pain: a base64 avatar must not swallow the field you
-      // opened the log for. Per-leaf elision keeps `error` intact.
-      final out = _elideMap({
-        'avatar': 'A' * 4000,
-        'error': 'account suspended',
-      });
-      check(out['avatar']).equals('<4000-char blob elided>');
-      check(out['error']).equals('account suspended');
-    });
-
-    test('recurses nested maps without flattening structure', () {
-      final out = _elideMap({
-        'user': {'name': 'Jane', 'bio': 'y' * 100},
-      }, maxStringChars: 8);
-      final user = out['user']! as Map<Object?, Object?>;
-      check(user['name']).equals('Jane'); // keepKey, verbatim
-      check(user['bio']).equals('${'y' * 8}…(+92 chars)');
+      final data = {'n': 42, 'b': true, 'z': null};
+      check(elideData(data)).deepEquals(data);
     });
 
     test('a self-referencing map renders <cycle> instead of overflowing', () {
       final cyclic = <Object?, Object?>{'note': 'x'};
       cyclic['self'] = cyclic;
-      final out = _elideMap(cyclic);
-      check(out['note']).equals('x');
-      check(out['self']).equals('<cycle>');
+      check(elideData({'root': cyclic})).deepEquals({
+        'root': {'note': 'x', 'self': '<cycle>'},
+      });
     });
 
     test('a self-referencing list renders <cycle> instead of overflowing', () {
       final cyclic = <Object?>[1, 2];
       cyclic.add(cyclic);
-      final out = elideJson(cyclic)! as List<Object?>;
-      check(out[0]).equals(1);
-      check(out[1]).equals(2);
-      check(out[2]).equals('<cycle>');
-    });
-
-    test('an aliased (non-cyclic) map elides at every occurrence, never '
-        '<cycle>', () {
-      final shared = <Object?, Object?>{'note': 'x' * 100};
-      final out = _elideMap({
-        'first': shared,
-        'second': shared,
-      }, maxStringChars: 8);
-      final elided = '${'x' * 8}…(+92 chars)';
-      check(out['first'])
-          .isA<Map<Object?, Object?>>()
-          .deepEquals({'note': elided});
-      check(out['second'])
-          .isA<Map<Object?, Object?>>()
-          .deepEquals({'note': elided});
+      check(elideData({'root': cyclic})).deepEquals({
+        'root': [1, 2, '<cycle>'],
+      });
     });
   });
 
@@ -190,7 +114,7 @@ void main() {
       final out = elideData({
         'id': 'A' * 2000,
         'note': 'x' * 100,
-      }, maxStringChars: 8);
+      }, const .new(maxStringChars: 8));
       check(out['id']).equals('A' * 2000);
       check(out['note']).equals('${'x' * 8}…(+92 chars)');
     });
@@ -198,32 +122,39 @@ void main() {
     test('nested values elide with the same budget and keepKeys', () {
       final out = elideData({
         'body': {'id': 'A' * 2000, 'note': 'x' * 100},
-      }, maxStringChars: 8);
+      }, const .new(maxStringChars: 8));
       check(out['body'])
           .isA<Map<Object?, Object?>>()
           .deepEquals({'id': 'A' * 2000, 'note': '${'x' * 8}…(+92 chars)'});
     });
+
+    test('aliased maps and lists elide at every occurrence, never <cycle>', () {
+      final list = ['x' * 100];
+      final map = {'note': list};
+      final elided = {
+        'note': ['${'x' * 8}…(+92 chars)'],
+      };
+      check(
+        elideData({'first': map, 'second': map}, const .new(maxStringChars: 8)),
+      ).deepEquals({'first': elided, 'second': elided});
+    });
+
+    test('returns the same map under ElisionConfig.none', () {
+      final data = {'note': 'x' * 5000, 'items': List.filled(40, 0)};
+      check(elideData(data, .none)).identicalTo(data);
+    });
   });
 
   group('ElidingFormatter', () {
-    test('delegates with elided data', () {
-      final inner = _CaptureFormatter();
-      ElidingFormatter(
-        inner,
-        maxStringChars: 8,
-      ).format(record(data: {'body': 'x' * 100}), .file());
-      check(inner.seen!.data['body']).equals('${'x' * 8}…(+92 chars)');
-    });
-
     test('passes an empty-data record through untouched', () {
       final inner = _CaptureFormatter();
       final rec = record(data: {});
-      ElidingFormatter(inner).format(rec, .file());
+      ElidingFormatter.of(inner, const .new()).format(rec, .file());
       check(inner.seen).identicalTo(rec);
     });
 
     test('delegates recordSeparator and requiresCallerInfo to inner', () {
-      final formatter = ElidingFormatter(_CaptureFormatter());
+      final formatter = ElidingFormatter.of(_CaptureFormatter(), const .new());
       check(formatter.recordSeparator).equals('\x1E\n');
       check(formatter.requiresCallerInfo).isTrue();
     });
@@ -236,8 +167,9 @@ void main() {
       final buffer = ConsoleMessageBuffer(
         capabilities: const TerminalCapabilities(),
       );
-      ElidingFormatter(
+      ElidingFormatter.of(
         StructuredLogFormatter(showTimestamp: false, showLocation: false),
+        const .new(),
       ).format(
         record(
           data: {
@@ -256,7 +188,7 @@ void main() {
       // else wrapping silently kills the file:line • method location.
       final inner = _CaptureFormatter();
       final caller = StackTrace.current;
-      ElidingFormatter(inner).format(
+      ElidingFormatter.of(inner, const .new()).format(
         record(
           caller: caller,
           loggerName: 'Network',
@@ -277,8 +209,9 @@ void main() {
         'verbatim — the identical instance, no copy', () {
       final inner = _CaptureFormatter();
       final record = layerRecord('Network', {'body': 'x' * 5000});
-      ElidingFormatter(
+      ElidingFormatter.of(
         inner,
+        const .new(),
         layerElision: const {'Network': .none},
       ).format(record, .file());
       check(inner.seen).identicalTo(record);
@@ -287,9 +220,9 @@ void main() {
     for (final layer in ['Network', 'Storage', 'Payments']) {
       test('$layer uses the instance budget under defaultLayerElision', () {
         final inner = _CaptureFormatter();
-        ElidingFormatter(
+        ElidingFormatter.of(
           inner,
-          maxStringChars: 8,
+          const .new(maxStringChars: 8),
           layerElision: defaultLayerElision,
         ).format(layerRecord(layer, {'note': 'x' * 100}), .file());
         check(inner.seen!.data['note']).equals('${'x' * 8}…(+92 chars)');
@@ -299,7 +232,11 @@ void main() {
     test('a State record clips at the vital budget, keepKeys verbatim', () {
       final inner = _CaptureFormatter();
       final id = 'A' * 600; // long + base64-ish → would normally blob-elide
-      ElidingFormatter(inner, layerElision: defaultLayerElision).format(
+      ElidingFormatter.of(
+        inner,
+        const .new(),
+        layerElision: defaultLayerElision,
+      ).format(
         layerRecord('State', {
           'id': id,
           'note': 'x' * 500,
@@ -334,12 +271,18 @@ void main() {
 
     test('a per-layer enabled config overrides the instance budget', () {
       final inner = _CaptureFormatter();
-      ElidingFormatter(
+      ElidingFormatter.of(
         inner,
-        maxStringChars: 8,
-        layerElision: const {'Auth': .new(maxStringChars: 16)},
-      ).format(layerRecord('Auth', {'note': 'x' * 100}), .file());
-      check(inner.seen!.data['note']).equals('${'x' * 16}…(+84 chars)');
+        const .new(maxStringChars: 8),
+        layerElision: const {
+          'Auth': .new(maxStringChars: 16, keepKeys: {'kept'}),
+        },
+      ).format(
+        layerRecord('Auth', {'note': 'x' * 100, 'kept': 'y' * 100}),
+        .file(),
+      );
+      check(inner.seen!.data)
+          .deepEquals({'note': '${'x' * 16}…(+84 chars)', 'kept': 'y' * 100});
     });
   });
 }

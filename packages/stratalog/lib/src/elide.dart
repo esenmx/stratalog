@@ -2,9 +2,9 @@ import 'dart:typed_data';
 
 import 'package:chirp/chirp.dart';
 
-/// Field names whose values [elideJson] / [elideData] keep verbatim — small,
-/// vital identifiers you always want to read in full even when the payload
-/// around them is elided. Override per call for your own domain keys.
+/// Field names whose values [elideData] keeps verbatim — small, vital
+/// identifiers you always want to read in full even when the payload around
+/// them is elided. Override [ElisionConfig.keepKeys] for your own domain keys.
 ///
 /// Keys here bypass every cap, so reserve them for fields expected to be
 /// short (ids, status codes) — not free-text that could itself be a blob.
@@ -35,36 +35,30 @@ String clipString(String s, int? max) {
   return '${s.substring(0, end)}…(+${s.length - end} chars)';
 }
 
-/// Structure-preserving elision for decoded JSON (or any Map/List/scalar
-/// tree). Recurses [value] and clips only oversized *leaves*, so every key
-/// survives and a `JsonEncoder` still pretty-prints the result:
+/// Structure-preserving elision for a record's `data` map. Recurses [data]
+/// and clips only oversized *leaves*, so every key survives and a
+/// `JsonEncoder` still pretty-prints the result:
 ///
-/// - long strings → [clipString] at [maxStringChars];
+/// - long strings → [clipString] at [ElisionConfig.maxStringChars];
 /// - base64/binary blobs → `<N-char blob elided>`, never dumped;
-/// - lists longer than [maxArrayItems] → head + `…(+N more)`;
-/// - keys in [keepKeys] → value kept verbatim.
+/// - lists longer than [ElisionConfig.maxArrayItems] → head + `…(+N more)`;
+/// - keys in [ElisionConfig.keepKeys] → value kept verbatim.
+///
+/// [ElisionConfig.none] returns [data] itself.
 ///
 /// Unlike a per-payload tail-chop, no single large leaf can evict its
 /// siblings, and the field you opened the log for is always present.
 ///
-/// Cycle-safe: a Map/Iterable re-entered on the current traversal path
-/// renders as the string `'<cycle>'` instead of recursing forever — a cyclic
-/// payload would otherwise blow the stack inside the log call itself.
-/// Detection is path-based, so aliased (DAG) substructure elides normally at
-/// every occurrence.
-Object? elideJson(
-  Object? value, {
-  int maxStringChars = _defaultMaxStringChars,
-  int maxArrayItems = _defaultMaxArrayItems,
-  Set<String> keepKeys = defaultKeepKeys,
-}) => _elider(maxStringChars, maxArrayItems, keepKeys)(value);
-
-/// One traversal's walker over a fixed budget.
-Object? Function(Object?) _elider(
-  int maxStringChars,
-  int maxArrayItems,
-  Set<String> keepKeys,
-) {
+/// Cycle-safe: a Map/Iterable below [data] re-entered on the current
+/// traversal path renders as the string `'<cycle>'` instead of recursing
+/// forever — a cyclic payload would otherwise blow the stack inside the log
+/// call itself. Detection is path-based, so aliased (DAG) substructure elides
+/// normally at every occurrence.
+Map<String, Object?> elideData(
+  Map<String, Object?> data, [
+  ElisionConfig budget = const .new(),
+]) {
+  if (!budget.enabled) return data;
   // `seen` holds the current traversal path, not all visited nodes — each
   // node is removed after its subtree is walked, so an alias reached twice
   // via different paths elides both times and only a true back-edge is a
@@ -76,7 +70,7 @@ Object? Function(Object?) _elider(
         if (!seen.add(map)) return '<cycle>';
         final out = {
           for (final MapEntry(:key, :value) in map.entries)
-            key: keepKeys.contains(key) ? value : walk(value),
+            key: budget.keepKeys.contains(key) ? value : walk(value),
         };
         seen.remove(map);
         return out;
@@ -85,38 +79,25 @@ Object? Function(Object?) _elider(
       case final Iterable<Object?> iterable:
         if (!seen.add(iterable)) return '<cycle>';
         final out = <Object?>[
-          for (final e in iterable.take(maxArrayItems)) walk(e),
+          for (final e in iterable.take(budget.maxArrayItems)) walk(e),
         ];
-        if (iterable.length > maxArrayItems) {
-          out.add('…(+${iterable.length - maxArrayItems} more)');
+        if (iterable.length > budget.maxArrayItems) {
+          out.add('…(+${iterable.length - budget.maxArrayItems} more)');
         }
         seen.remove(iterable);
         return out;
       case final String s when _looksBinary(s):
         return '<${s.length}-char blob elided>';
       case final String s:
-        return clipString(s, maxStringChars);
+        return clipString(s, budget.maxStringChars);
       default:
         return value; // num, bool, null — cheap, keep verbatim
     }
   }
 
-  return walk;
-}
-
-/// [elideJson] specialised to a record's `data` map — returns a typed
-/// `Map<String, Object?>` for [ChirpFormatter]s and the crash breadcrumb
-/// path. Top-level [keepKeys] apply here too.
-Map<String, Object?> elideData(
-  Map<String, Object?> data, {
-  int maxStringChars = _defaultMaxStringChars,
-  int maxArrayItems = _defaultMaxArrayItems,
-  Set<String> keepKeys = defaultKeepKeys,
-}) {
-  final walk = _elider(maxStringChars, maxArrayItems, keepKeys);
   return {
     for (final MapEntry(:key, :value) in data.entries)
-      key: keepKeys.contains(key) ? value : walk(value),
+      key: budget.keepKeys.contains(key) ? value : walk(value),
   };
 }
 
@@ -147,8 +128,7 @@ bool _looksBinary(String s) {
 
 const int _blobMinChars = 512;
 
-// Single home for the default budget, shared by every ctor/signature above
-// and below — the literals must never fork between entry points.
+// Default budget, shared by both ElisionConfig constructors.
 const int _defaultMaxStringChars = 1024;
 const int _defaultMaxArrayItems = 32;
 
@@ -161,8 +141,8 @@ final class ElisionConfig {
     this.keepKeys = defaultKeepKeys,
   }) : enabled = true;
 
-  // Budget fields are never read when disabled — format() short-circuits on
-  // `enabled` before touching them.
+  // Budget fields are never read when disabled — format() and elideData()
+  // short-circuit on `enabled` before touching them.
   const new _disabled()
     : enabled = false,
       maxStringChars = _defaultMaxStringChars,
@@ -209,19 +189,6 @@ const Map<String, ElisionConfig> defaultLayerElision = {'State': .vital};
 /// its own budget, so a viewer can retain the full body while the console
 /// stays lean — two-tier logging without the producer choosing for everyone.
 final class ElidingFormatter extends ChirpFormatter {
-  /// Elides `record.data` for [inner] using the given budget.
-  new(
-    this.inner, {
-    int maxStringChars = _defaultMaxStringChars,
-    int maxArrayItems = _defaultMaxArrayItems,
-    Set<String> keepKeys = defaultKeepKeys,
-    this.layerElision = const {},
-  }) : config = .new(
-         maxStringChars: maxStringChars,
-         maxArrayItems: maxArrayItems,
-         keepKeys: keepKeys,
-       );
-
   /// Wraps [inner] with the budget carried by [config] — including its
   /// [ElisionConfig.enabled] flag, so `.of(inner, ElisionConfig.none)`
   /// passes every unlisted layer verbatim.
@@ -252,16 +219,6 @@ final class ElidingFormatter extends ChirpFormatter {
       inner.format(record, buffer);
       return;
     }
-    inner.format(
-      record.copyWith(
-        data: elideData(
-          record.data,
-          maxStringChars: budget.maxStringChars,
-          maxArrayItems: budget.maxArrayItems,
-          keepKeys: budget.keepKeys,
-        ),
-      ),
-      buffer,
-    );
+    inner.format(record.copyWith(data: elideData(record.data, budget)), buffer);
   }
 }
