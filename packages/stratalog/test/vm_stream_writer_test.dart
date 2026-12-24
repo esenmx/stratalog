@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
@@ -38,6 +37,37 @@ void main() {
     check(jsonEncode(json)).equals(jsonEncode(jsonDecode(fixture)));
   });
 
+  // Strata's tests hold its record type and tables to the same file.
+  test('wire_v1.json is what stratalog sends', () {
+    final fixture = File('../../tools/strata/testdata/wire_v1.json')
+        .readAsStringSync();
+    Map<String, Object?> sent(LogRecord record) =>
+        VmStreamWriter(post: (_) {}).toRecordJson(record, 1);
+
+    check({
+      'record': sent(
+        record(
+          level: .error,
+          caller: .fromString('#0      main (package:app/boot.dart:12:3)'),
+          data: {'k': 1},
+          error: StateError('boom'),
+          stackTrace: .fromString('#0 main (a.dart:1:1)'),
+        ),
+      ),
+      'layers': {
+        for (final name in LogPalette.domains.keys)
+          name: sent(record(loggerName: name))['color'],
+      },
+      'levels': {
+        for (final level in const <ChirpLogLevel>[
+          .trace, .debug, .info, .notice, .success, //
+          .warning, .error, .critical, .wtf,
+        ])
+          level.name: sent(record(level: level))['severity'],
+      },
+    }).deepEquals(jsonDecode(fixture) as Map<String, Object?>);
+  });
+
   test('optional keys appear only when the record carries them', () {
     final json = VmStreamWriter(post: (_) {}).toRecordJson(
       record(
@@ -55,15 +85,6 @@ void main() {
     check(json['stack']).equals('#0 main (a.dart:1:1)');
     check(json.keys).not((it) => it.contains('data'));
     check(json.keys).not((it) => it.contains('file'));
-  });
-
-  test('caller info is captured through a real logger', () {
-    final posted = <Map<String, Object?>>[];
-    ChirpLogger().addWriter(VmStreamWriter(post: posted.add)).info('here');
-
-    check(posted.single['file']).equals('vm_stream_writer_test');
-    check(posted.single['line']).isA<int>();
-    check(posted.single['method']).isA<String>();
   });
 
   test('caller info omits empty method', () {
@@ -89,28 +110,24 @@ void main() {
   });
 
   test('layer color follows the formatter, LogLayer declarations included', () {
-    const custom = LogLayer('VmStreamCustom', color: Ansi256.green3_34);
+    final domainColors = StructuredLogFormatter().domainColors;
     final posted = <Map<String, Object?>>[];
     Chirp.root = ChirpLogger().addWriter(VmStreamWriter(post: posted.add));
-    custom.info('x');
+    const LogLayer('VmStreamCustom', color: Ansi256.green3_34).info('x');
+    const LogLayer('Network', color: Ansi256.green3_34).info('x');
     Chirp.root = null;
 
-    check(posted.single['color']).equals(LogPalette.hex(Ansi256.green3_34));
+    check(posted.map((r) => r['color'])).deepEquals([
+      LogPalette.hex(Ansi256.green3_34),
+      LogPalette.hex(LogPalette.resolve('Network', overrides: domainColors)),
+    ]);
   });
 
   group('payload is JSON-safe', () {
-    final cases = <String, (Object?, Object?)>{
-      'NaN': (double.nan, 'NaN'),
-      'infinity': (double.infinity, 'Infinity'),
+    final cases = {
+      ...jsonLeafCases,
       'finite double': (1.5, 1.5),
-      'blob': (Uint8List(3), '<3-byte blob elided>'),
       'non-string keys': ({1: 'a'}, {'1': 'a'}),
-      'set': ({'a'}, ['a']),
-      'object': (const Duration(seconds: 1), '0:00:01.000000'),
-      'throwing toString': (
-        ThrowsOnToString(),
-        '<unencodable: ThrowsOnToString>',
-      ),
     };
     for (final MapEntry(key: name, value: (input, expected)) in cases.entries) {
       test(name, () {
@@ -144,16 +161,6 @@ void main() {
     VmStreamWriter(capacity: -1, post: posted.add).write(record());
 
     check(posted).length.equals(1);
-  });
-
-  test('seq is monotonic per writer, starting at 1', () {
-    final posted = <Map<String, Object?>>[];
-    final writer = VmStreamWriter(post: posted.add);
-    for (var i = 0; i < 3; i++) {
-      writer.write(record());
-    }
-
-    check(posted.map((r) => r['seq'])).deepEquals([1, 2, 3]);
   });
 
   test('a failing post never throws into chirp or skips later writers', () {

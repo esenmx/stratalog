@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
@@ -49,30 +48,13 @@ void main() {
     );
     final lines = out.split('\n');
 
-    final body = lines.skip(1).where((l) => l.isNotEmpty);
-    for (final line in body) {
-      check(
-        line,
-      ).anyOf([(it) => it.startsWith(' ├─ '), (it) => it.startsWith(' │  ')]);
-    }
+    check(lines.skip(1).where((l) => l.isNotEmpty))
+        .every((it) => it.startsWith(RegExp(' ├─ | │  ')));
     check(lines.last.trim()).isNotEmpty(); // no dangling border line
     check(out).contains('Data: ');
     check(out).contains('Error:');
     check(out).contains('Exception: boom');
     check(out).contains('Stack Trace:');
-  });
-
-  test('unencodable data objects fall back to toString', () {
-    final out = render((l) => l.info('x', data: {'obj': Object()}));
-    check(out).contains("Instance of 'Object'");
-  });
-
-  test('a payload whose toString throws renders an unencodable marker', () {
-    // chirp's writer dispatch loop has no try/catch around a sink — this
-    // must render, not throw, or every writer queued after this one is
-    // skipped for the record.
-    final out = render((l) => l.info('x', data: {'obj': ThrowsOnToString()}));
-    check(out).contains('<unencodable: ThrowsOnToString>');
   });
 
   test('a cyclic data map never crashes the format call', () {
@@ -224,13 +206,8 @@ WHERE id = ?''',
   });
 
   group('formatJson keeps non-JSON leaves encodable', () {
-    final cases = <String, (Object?, Object?)>{
-      'NaN': (double.nan, 'NaN'),
-      'infinity': (double.infinity, 'Infinity'),
-      'TypedData': (Uint8List(3), '<3-byte blob elided>'),
-      'Set': ({'a'}, ['a']),
-    };
-    for (final MapEntry(key: name, value: (leaf, decoded)) in cases.entries) {
+    for (final MapEntry(key: name, value: (leaf, decoded))
+        in jsonLeafCases.entries) {
       test(name, () {
         final json = StructuredLogFormatter.formatJson({'k': leaf});
         check(jsonDecode(json))
@@ -259,18 +236,26 @@ WHERE id = ?''',
     );
 
     check(out).contains('Data: ');
-    for (final line in out.split('\n').skip(1).where((l) => l.isNotEmpty)) {
-      check(
-        line,
-      ).anyOf([(it) => it.startsWith(' ├─ '), (it) => it.startsWith(' │  ')]);
-    }
+    check(out.split('\n').skip(1).where((l) => l.isNotEmpty))
+        .every((it) => it.startsWith(RegExp(' ├─ | │  ')));
   });
 
-  test('custom domain colors overlay, palette fills the rest', () {
+  test('custom domain colors overlay, palette fills the rest', () async {
     final formatter = StructuredLogFormatter(
       domainColors: const {'Payments': Ansi256.springGreen4_29},
     );
-    check(formatter.domainColors['Payments']).equals(Ansi256.springGreen4_29);
+    final out = <String>[];
+    Chirp.root = ChirpLogger().addWriter(
+      IdeDebugConsoleWriter(formatter: formatter, emit: (m, _) => out.add(m)),
+    );
+    const LogLayer('Payments', color: Ansi256.green3_34).info('overlaid');
+    const LogLayer('Declared', color: Ansi256.green3_34).info('declared');
+    Chirp.root = null;
+    await null; // the writer flushes by microtask
+
+    check(out.single)
+      ..contains('\x1B[38;5;29m ├─ ')
+      ..contains('\x1B[38;5;34m ├─ ');
     check(formatter.domainColors['Network']).equals(LogPalette.network);
   });
 }

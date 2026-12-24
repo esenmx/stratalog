@@ -133,6 +133,34 @@ func TestBadgeStyleHonoursRecolouredBuiltInLayer(t *testing.T) {
 	}
 }
 
+// testdata/wire_v1.json is what stratalog sends, asserted by its
+// vm_stream_writer_test.dart.
+func TestThemeMatchesWireFixture(t *testing.T) {
+	b, err := os.ReadFile("../testdata/wire_v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct {
+		Layers map[string]string
+		Levels map[string]int
+	}
+	if err := json.Unmarshal(b, &sent); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sent.Layers) != len(builtInLayers) {
+		t.Errorf("stratalog sends %d built-in layers, theme has %d", len(sent.Layers), len(builtInLayers))
+	}
+	for layer, hex := range sent.Layers {
+		if want := builtInLayers[strings.ToLower(layer)].badge; badgeStyle(layer, hex).GetBackground() != lipgloss.Color(want) {
+			t.Errorf("%s default %s does not keep its badge %q", layer, hex, want)
+		}
+	}
+	if style, _ := newTheme(true).level(sent.Levels["success"]); style.GetForeground() != lipgloss.Color(mocha.Success) {
+		t.Errorf("chirp's success severity %d is not styled as success", sent.Levels["success"])
+	}
+}
+
 func TestBadgeAlwaysSetsTextAndBackground(t *testing.T) {
 	rec := appBoot()
 	rec.Color, rec.OnColor = "#0087af", ""

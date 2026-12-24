@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:chirp/chirp.dart';
 
-/// A record at a fixed UTC instant (`record_v1.json` depends on it).
+/// A record at a fixed UTC instant (strata's `record_v1.json` and
+/// `wire_v1.json` depend on it).
 LogRecord record({
   Object? message = 'm',
   ChirpLogLevel level = .info,
@@ -29,3 +32,13 @@ final class ThrowsOnToString {
   @override
   String toString() => throw StateError('poison');
 }
+
+/// Leaves both sinks must encode, each with the JSON value it comes out as.
+final jsonLeafCases = <String, (Object?, Object?)>{
+  'NaN': (double.nan, 'NaN'),
+  'infinity': (double.infinity, 'Infinity'),
+  'blob': (Uint8List(3), '<3-byte blob elided>'),
+  'set': ({'a'}, ['a']),
+  'object': (const Duration(seconds: 1), '0:00:01.000000'),
+  'throwing toString': (ThrowsOnToString(), '<unencodable: ThrowsOnToString>'),
+};

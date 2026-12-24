@@ -1,0 +1,42 @@
+{
+  "record": {
+    "v": 1,
+    "seq": 1,
+    "time": "2026-01-02T03:04:05.678Z",
+    "level": "error",
+    "severity": 500,
+    "layer": "App",
+    "color": "#0087ff",
+    "onColor": "#1c1c1c",
+    "levelColor": "#ff0000",
+    "message": "m",
+    "file": "boot",
+    "line": 12,
+    "method": "main",
+    "data": {"k":1},
+    "error": "Bad state: boom",
+    "stack": "#0 main (a.dart:1:1)"
+  },
+  "layers": {
+    "App": "#0087ff",
+    "State": "#5f87d7",
+    "Route": "#008787",
+    "UI": "#875fff",
+    "Network": "#0087af",
+    "Storage": "#878700",
+    "Auth": "#5f8700",
+    "Analytics": "#0087d7",
+    "Platform": "#8a8a8a"
+  },
+  "levels": {
+    "trace": 0,
+    "debug": 100,
+    "info": 200,
+    "notice": 300,
+    "success": 310,
+    "warning": 400,
+    "error": 500,
+    "critical": 600,
+    "wtf": 1000
+  }
+}

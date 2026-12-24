@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/samber/lo"
 
 	"github.com/esenmx/stratalog/tools/strata/termsafe"
 )
@@ -54,6 +58,37 @@ func TestDecodeContractFixture(t *testing.T) {
 	}
 	if !reflect.DeepEqual(r, want) {
 		t.Errorf("Decode = %+v\nwant     %+v", r, want)
+	}
+}
+
+// testdata/wire_v1.json is what stratalog sends, asserted by its
+// vm_stream_writer_test.dart: every optional key, and chirp's levels.
+func TestDecodeWireFixture(t *testing.T) {
+	b, err := os.ReadFile("../testdata/wire_v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct {
+		Record Record
+		Layers map[string]string // held by the ui and demo tests
+		Levels map[string]int
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields() // a key Record lacks would be dropped silently
+	if err := dec.Decode(&sent); err != nil {
+		t.Fatal(err)
+	}
+
+	r := sent.Record
+	data, _ := json.Marshal(r.Data) // compact, however the fixture is spaced
+	got := []any{r.LevelColor, r.File, r.Line, r.Method, string(data), r.Error, r.Stack}
+	want := []any{"#ff0000", "boot", 12, "main", `{"k":1}`, "Bad state: boom", "#0 main (a.dart:1:1)"}
+	if !slices.Equal(got, want) {
+		t.Errorf("optional keys = %v, want %v", got, want)
+	}
+	levels := lo.SliceToMap(Levels, func(l LevelSpec) (string, int) { return l.Name, l.Severity })
+	if !maps.Equal(levels, sent.Levels) {
+		t.Errorf("Levels = %v, chirp has %v", levels, sent.Levels)
 	}
 }
 
@@ -162,6 +197,11 @@ func TestJSONRoundTripPreservesOrderAndIsolate(t *testing.T) {
 	}
 	if got.IsolateName != "worker" || string(got.Data) != `{"status":200,"body":{"id":42,"name":"Jane","tags":["a","b"]},"duration_ms":12}` {
 		t.Errorf("round-trip got IsolateName=%q Data=%s", got.IsolateName, got.Data)
+	}
+
+	r.IsolateName, r.Message = "main", "<&>"
+	if line := r.JSON(); bytes.Contains(line, []byte(`"isolate"`)) || !bytes.Contains(line, []byte(`"message":"<&>"`)) {
+		t.Errorf("JSON() = %s, want no main isolate and <&> as is", line)
 	}
 }
 

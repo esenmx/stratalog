@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -94,6 +96,22 @@ func TestCaptureDecodesAndCoversEveryCase(t *testing.T) {
 	}
 	if len(recs) <= screenRows {
 		t.Errorf("%d records: too few to page", len(recs))
+	}
+}
+
+// testdata/wire_v1.json is what stratalog sends, asserted by its
+// vm_stream_writer_test.dart.
+func TestAccentsMatchWireFixture(t *testing.T) {
+	b, err := os.ReadFile("../testdata/wire_v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct{ Layers map[string]string }
+	if err := json.Unmarshal(b, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if got := lo.PickByKeys(accents, builtinLayers); !maps.Equal(got, sent.Layers) {
+		t.Errorf("built-in accents = %v, stratalog sends %v", got, sent.Layers)
 	}
 }
 
