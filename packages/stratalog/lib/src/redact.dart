@@ -117,8 +117,12 @@ bool isRedactedKey(String key, Set<String> normalizedRedactKeys) {
   );
 }
 
+Set<String> _lowercased(Set<String> names) => {
+  for (final name in names) name.toLowerCase(),
+};
+
 /// Filters a single-valued header/metadata map against [allowlist] and
-/// [sensitive] (both already lowercased).
+/// [sensitive], ignoring case.
 Map<String, Object?> redactHeaderMap(
   Map<String, Object?>? headers, {
   required Set<String> allowlist,
@@ -126,56 +130,46 @@ Map<String, Object?> redactHeaderMap(
   required bool maskSensitiveValues,
 }) {
   if (headers == null || headers.isEmpty) return const {};
-  final safe = <String, Object?>{};
-  headers.forEach((key, value) {
-    final k = key.toLowerCase();
-    if (sensitive.contains(k)) {
-      safe[k] = maskSensitiveValues ? redactedMask : value;
-    } else if (allowlist.contains(k)) {
-      safe[k] = value;
-    }
-  });
-  return safe;
+  final masked = _lowercased(maskSensitiveValues ? sensitive : const {});
+  final logged = _lowercased({...allowlist, ...sensitive});
+  return {
+    for (final MapEntry(:key, :value) in headers.entries)
+      if (key.toLowerCase() case final k when logged.contains(k))
+        k: masked.contains(k) ? redactedMask : value,
+  };
 }
 
 /// Filters multi-valued `(name, value)` header pairs against [allowlist] and
-/// [sensitive] (both already lowercased), joining repeated unmasked values
-/// with `', '`.
+/// [sensitive], ignoring case and joining repeated unmasked values with
+/// `', '`.
 Map<String, String> redactHeaderEntries(
   Iterable<(String, String)> entries, {
   required Set<String> allowlist,
   required Set<String> sensitive,
   required bool maskSensitiveValues,
 }) {
+  final masked = _lowercased(maskSensitiveValues ? sensitive : const {});
+  final logged = _lowercased({...allowlist, ...sensitive});
   final safe = <String, String>{};
   for (final (name, value) in entries) {
     final k = name.toLowerCase();
-    if (sensitive.contains(k)) {
-      final existing = safe[k];
-      final rendered = maskSensitiveValues ? redactedMask : value;
-      safe[k] = maskSensitiveValues || existing == null
-          ? rendered
-          : '$existing, $rendered';
-    } else if (allowlist.contains(k)) {
-      final existing = safe[k];
-      safe[k] = existing == null ? value : '$existing, $value';
+    if (masked.contains(k)) {
+      safe[k] = redactedMask;
+    } else if (logged.contains(k)) {
+      safe.update(k, (joined) => '$joined, $value', ifAbsent: () => value);
     }
   }
   return safe;
 }
 
-/// Redacts `userInfo` and matching query parameters on [uri] (or strips the
-/// entire query and fragment when [stripAllQueries] is `true`).
+/// Redacts `userInfo` and matching query parameters on [uri]; a null
+/// [normalizedRedactKeys] strips the entire query and fragment.
 ///
 /// Returns [uri] unchanged when nothing requires redaction so wire-identical
 /// query ordering and encoding are preserved on clean URLs.
-Uri redactUri(
-  Uri uri,
-  Set<String> normalizedRedactKeys, {
-  bool stripAllQueries = false,
-}) {
+Uri redactUri(Uri uri, Set<String>? normalizedRedactKeys) {
   final safe = uri.userInfo.isEmpty ? uri : uri.replace(userInfo: redactedMask);
-  if (stripAllQueries) {
+  if (normalizedRedactKeys == null) {
     if (!safe.hasQuery && !safe.hasFragment) return safe;
     return Uri(
       scheme: safe.hasScheme ? safe.scheme : null,
@@ -212,40 +206,25 @@ Uri redactUri(
 }
 
 /// Redacts a standalone URL string via [redactUri], keeping clean URLs
-/// byte-identical and masking unparseable strings whole.
-String redactUrlString(
-  String url,
-  Set<String> normalizedRedactKeys, {
-  bool stripAllQueries = false,
-}) {
+/// byte-identical and masking unparseable strings whole; a null
+/// [normalizedRedactKeys] strips the entire query and fragment.
+String redactUrlString(String url, Set<String>? normalizedRedactKeys) {
   try {
-    if (Uri.tryParse(url) case final uri?) {
-      final safe = redactUri(
-        uri,
-        normalizedRedactKeys,
-        stripAllQueries: stripAllQueries,
-      );
-      return identical(safe, uri) ? url : '$safe';
-    }
+    final uri = Uri.parse(url);
+    final safe = redactUri(uri, normalizedRedactKeys);
+    return identical(safe, uri) ? url : '$safe';
   } on Object {
     return redactedMask;
   }
-  return redactedMask;
 }
 
-/// Redacts every whitespace-delimited URL inside [text] via [redactUrlString].
-String redactUrlsInText(
-  String text,
-  Set<String> normalizedRedactKeys, {
-  bool stripAllQueries = false,
-}) => text.replaceAllMapped(
-  _inlineUrl,
-  (match) => redactUrlString(
-    match[0] ?? '',
-    normalizedRedactKeys,
-    stripAllQueries: stripAllQueries,
-  ),
-);
+/// Redacts every whitespace-delimited URL inside [text] via [redactUrlString];
+/// a null [normalizedRedactKeys] strips every query and fragment.
+String redactUrlsInText(String text, Set<String>? normalizedRedactKeys) =>
+    text.replaceAllMapped(
+      _inlineUrl,
+      (match) => redactUrlString(match[0] ?? '', normalizedRedactKeys),
+    );
 
 /// Recursively copies [data] into a detached, string-keyed structure with keys
 /// matching [normalizedRedactKeys] replaced by [redactedMask].
@@ -255,11 +234,12 @@ String redactUrlsInText(
 ///   never overflow the stack.
 /// - [TypedData] summarises as `'<N-byte body>'` before the [Iterable] arm so
 ///   binary payloads are never boxed byte-by-byte.
+/// - [DateTime], [Enum], [BigInt] and [Duration] leaves become text, as does a
+///   [Uri], redacted via [redactUrlString].
 /// - Custom leaf objects delegate to [encodeCustomObject] when provided.
 Object? redactData(
   Object? data,
   Set<String> normalizedRedactKeys, {
-  bool stringifyPlatformLeaves = false,
   int maxDepth = defaultMaxRedactDepth,
   Object? Function(Object value, Object? Function(Object? nested) redactNested)?
   encodeCustomObject,
@@ -299,10 +279,9 @@ Object? redactData(
         }
       case null || bool() || num() || String():
         return node;
-      case DateTime() || Enum() || BigInt() || Duration()
-          when stringifyPlatformLeaves:
+      case DateTime() || Enum() || BigInt() || Duration():
         return '$node';
-      case final Uri uri when stringifyPlatformLeaves:
+      case final Uri uri:
         return redactUrlString('$uri', normalizedRedactKeys);
       case final Object object when encodeCustomObject != null:
         return encodeCustomObject(
@@ -317,14 +296,38 @@ Object? redactData(
   return walk(data, '', 0);
 }
 
+/// Redacts what [produce] returns via [redactData], or returns it untouched
+/// when [normalizedRedactKeys] is empty. If [produce] or the redaction throws,
+/// returns `'<unloggable what: ErrorType>'` instead, so neither can fail the
+/// call a tap observes.
+Object? redactOrPlaceholder(
+  Object? Function() produce,
+  Set<String> normalizedRedactKeys, {
+  String what = 'body',
+  Object? Function(Object value, Object? Function(Object? nested) redactNested)?
+  encodeCustomObject,
+}) {
+  try {
+    final data = produce();
+    if (normalizedRedactKeys.isEmpty) return data;
+    return redactData(
+      data,
+      normalizedRedactKeys,
+      encodeCustomObject: encodeCustomObject,
+    );
+  } on Object catch (error) {
+    // The type alone: the error's text can echo the payload.
+    return '<unloggable $what: ${error.runtimeType}>';
+  }
+}
+
 /// Scrubs [text] down to its first line, bounded in time and surrogate-safe:
-/// redacts inline URLs (userinfo + [normalizedRedactKeys] or all queries when
-/// [stripAllUrlQueries] is `true`) and clips to [maxChars] via [clipString].
+/// redacts inline URLs (userinfo + [normalizedRedactKeys]; null strips every
+/// query and fragment) and clips to [maxChars] via [clipString].
 String scrubErrorLine(
   String text, {
   int maxChars = defaultMaxErrorChars,
-  Set<String> normalizedRedactKeys = const {},
-  bool stripAllUrlQueries = false,
+  Set<String>? normalizedRedactKeys = const {},
 }) {
   final lineEnd = text.indexOf('\n');
   var line = lineEnd < 0 ? text : text.substring(0, lineEnd);
@@ -335,26 +338,22 @@ String scrubErrorLine(
     line = line.substring(0, cut);
   }
   final scrubbed = line.contains('://')
-      ? redactUrlsInText(
-          line,
-          normalizedRedactKeys,
-          stripAllQueries: stripAllUrlQueries,
-        )
+      ? redactUrlsInText(line, normalizedRedactKeys)
       : line;
   return clipString(scrubbed, maxChars);
 }
 
 /// Renders [error] as a single safe line prefixed with its `runtimeType`
 /// (`TypeName: first line`), falling back to `TypeName` alone if `toString()`
-/// throws or yields an empty first line.
+/// throws or yields an empty first line. A null [normalizedRedactKeys]
+/// strips every URL query and fragment, as in [scrubErrorLine].
 ///
 /// When [preScrub] is provided, it runs over the full `toString()` text before
 /// newline cutting so multi-line secrets can be replaced whole first.
 String describeErrorFirstLine(
   Object error, {
   int maxChars = defaultMaxErrorChars,
-  Set<String> normalizedRedactKeys = const {},
-  bool stripAllUrlQueries = false,
+  Set<String>? normalizedRedactKeys = const {},
   String Function(String text)? preScrub,
 }) {
   final type = '${error.runtimeType}';
@@ -364,7 +363,6 @@ String describeErrorFirstLine(
       preScrub == null ? raw : preScrub(raw),
       maxChars: maxChars,
       normalizedRedactKeys: normalizedRedactKeys,
-      stripAllUrlQueries: stripAllUrlQueries,
     );
     if (line.isEmpty) return type;
     return line.startsWith(type) ? line : '$type: $line';

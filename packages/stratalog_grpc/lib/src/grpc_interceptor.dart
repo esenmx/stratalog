@@ -71,10 +71,10 @@ final class LoggerGrpcInterceptor({
   /// method/status/code shape). Pass `true` to include redacted bodies — see
   /// [redactKeys] and [redactBodyPaths]. Opting in on a build compiled with
   /// the `protobuf.omit_*_names` defines emits the tag-keyed [protoLogShape]
-  /// map instead of proto3 JSON. A body proto3 JSON cannot serialize (a
-  /// packed `google.protobuf.Any`, a `google.protobuf.Value` with no kind)
-  /// logs as `'<unloggable body: ArgumentError>'`, its error type, and the
-  /// call proceeds untouched.
+  /// map instead of proto3 JSON. A body that cannot be rendered — a packed
+  /// `google.protobuf.Any`, a `google.protobuf.Value` with no kind, or a
+  /// message whose `toString()` throws — logs as
+  /// `'<unloggable body: ErrorType>'`, and the call proceeds untouched.
   final bool logBodies = false,
 
   /// Keys whose values are replaced with `'***'` wherever they appear in a
@@ -111,14 +111,6 @@ final class LoggerGrpcInterceptor({
 }) extends ClientInterceptor {
   /// Logs calls to [logger], typically `LogLayer.network`.
   this;
-
-  final Set<String> _metadataAllowlist = {
-    for (final key in metadataAllowlist) key.toLowerCase(),
-  };
-
-  final Set<String> _sensitiveMetadata = {
-    for (final key in sensitiveMetadata) key.toLowerCase(),
-  };
 
   final Set<String> _redactKeys = {
     for (final key in redactKeys) redact.normalizeRedactKey(key),
@@ -162,13 +154,7 @@ final class LoggerGrpcInterceptor({
                 data: {'duration_ms': watch.elapsedMilliseconds},
               );
             } else {
-              _logFailure(
-                method.path,
-                error,
-                stackTrace,
-                watch,
-                options.metadata,
-              );
+              _logFailure(method.path, error, stackTrace, watch, options);
             }
           },
         )
@@ -213,13 +199,7 @@ final class LoggerGrpcInterceptor({
       invoker(method, requests, options),
       onDone: () => once(() => traceEnd('done')),
       onFailure: (error, stackTrace) => once(
-        () => _logFailure(
-          method.path,
-          error,
-          stackTrace,
-          watch,
-          options.metadata,
-        ),
+        () => _logFailure(method.path, error, stackTrace, watch, options),
       ),
       onCancel: () => once(() => traceEnd('cancelled')),
     );
@@ -230,39 +210,27 @@ final class LoggerGrpcInterceptor({
     Object error,
     StackTrace stackTrace,
     Stopwatch watch,
-    Map<String, String> metadata,
+    CallOptions options,
   ) {
-    var status = '-';
-    final Object logged;
-    final data = <String, Object?>{'duration_ms': watch.elapsedMilliseconds};
-    if (error case GrpcError(
-      :final code,
-      :final codeName,
-      :final message,
-      :final trailers,
-    )) {
-      status = codeName;
-      if (trailers?[errorCodeTrailer] case final errorCode?) {
-        data['error_code'] = errorCode;
-      }
-      logged = GrpcError.custom(
-        code,
-        _scrubGrpcMessage(code, message, metadata),
-      );
-    } else {
-      logged = switch (error) {
+    final grpc = error is GrpcError ? error : null;
+    logger.warning(
+      '✗ ${grpc?.codeName ?? '-'} $path',
+      data: {
+        'duration_ms': watch.elapsedMilliseconds,
+        'error_code': ?grpc?.trailers?[errorCodeTrailer],
+      },
+      error: switch (error) {
+        GrpcError(:final code, :final message) => GrpcError.custom(
+          code,
+          _scrubGrpcMessage(code, message, options.metadata),
+        ),
         FormatException() || ArgumentError() => '${error.runtimeType}',
         _ => redact.describeErrorFirstLine(
           error,
           normalizedRedactKeys: _redactKeys,
-          preScrub: (text) => _maskMetadataValues(text, metadata),
+          preScrub: (text) => _maskMetadataValues(text, options.metadata),
         ),
-      };
-    }
-    logger.warning(
-      '✗ $status $path',
-      data: data,
-      error: logged,
+      },
       stackTrace: stackTrace,
     );
   }
@@ -312,9 +280,10 @@ final class LoggerGrpcInterceptor({
     int minLength = 1,
   }) {
     if (!maskSensitiveValues || metadata.isEmpty) return text;
+    final names = {for (final key in sensitiveMetadata) key.toLowerCase()};
     final sensitive = [
       for (final MapEntry(:key, :value) in metadata.entries)
-        if (_sensitiveMetadata.contains(key.toLowerCase()))
+        if (names.contains(key.toLowerCase()))
           if (value.trim() case final trimmed when trimmed.length >= minLength)
             trimmed,
     ]..sort((a, b) => b.length.compareTo(a.length));
@@ -327,8 +296,8 @@ final class LoggerGrpcInterceptor({
   Map<String, Object?> _safeMetadata(Map<String, String>? metadata) =>
       redact.redactHeaderMap(
         metadata,
-        allowlist: _metadataAllowlist,
-        sensitive: _sensitiveMetadata,
+        allowlist: metadataAllowlist,
+        sensitive: sensitiveMetadata,
         maskSensitiveValues: maskSensitiveValues,
       );
 
@@ -336,20 +305,12 @@ final class LoggerGrpcInterceptor({
     if (redactBodyPaths.any(path.contains)) {
       return redact.redactedBodyPlaceholder;
     }
-    // FIXME(P2, stratalog_grpc): toString() and redactData run outside the
-    // try, so with logBodies on a throwing toString fails the RPC itself;
-    // the connectrpc copy logs '<unloggable body: T>' instead.
-    if (message is! GeneratedMessage) return message.toString();
-    final Object? shape;
-    try {
-      shape = protoLogShape(message);
-    } on Object catch (error) {
-      // proto3 JSON rejects a packed Any (the type registry is empty) and a
-      // kindless Value. Never fall back to toString(): it bypasses
-      // redactKeys.
-      return '<unloggable body: ${error.runtimeType}>';
-    }
-    return _redactKeys.isEmpty ? shape : redact.redactData(shape, _redactKeys);
+    // proto3 JSON rejects a packed Any (the type registry is empty) and a
+    // kindless Value. Never fall back to toString(): it bypasses redactKeys.
+    return redact.redactOrPlaceholder(
+      () => message is GeneratedMessage ? protoLogShape(message) : '$message',
+      _redactKeys,
+    );
   }
 }
 

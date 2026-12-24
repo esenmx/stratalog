@@ -92,14 +92,6 @@ final class LoggerDioInterceptor({
   /// Logs traffic to [logger], typically `LogLayer.network`.
   this;
 
-  final Set<String> _headerAllowlist = {
-    for (final key in headerAllowlist) key.toLowerCase(),
-  };
-
-  final Set<String> _sensitiveHeaders = {
-    for (final key in sensitiveHeaders) key.toLowerCase(),
-  };
-
   final Set<String> _redactKeys = {
     for (final key in redactKeys) redact.normalizeRedactKey(key),
   };
@@ -112,22 +104,21 @@ final class LoggerDioInterceptor({
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     options.extra[_kStartTime] = DateTime.now();
 
-    final logData = <String, Object?>{
-      'headers': redact.redactHeaderMap(
-        options.headers,
-        allowlist: _headerAllowlist,
-        sensitive: _sensitiveHeaders,
-        maskSensitiveValues: maskSensitiveValues,
-      ),
-    };
-    if (options.queryParameters.isNotEmpty) {
-      logData['query'] = _formatQuery(options.queryParameters);
-    }
-    if (logBodies && options.data != null) {
-      logData['body'] = _formatData(options.data, options);
-    }
-
-    logger.trace('→ ${options.method} ${_loggedUri(options)}', data: logData);
+    logger.trace(
+      '→ ${options.method} ${_loggedUri(options)}',
+      data: {
+        'headers': redact.redactHeaderMap(
+          options.headers,
+          allowlist: headerAllowlist,
+          sensitive: sensitiveHeaders,
+          maskSensitiveValues: maskSensitiveValues,
+        ),
+        if (options.queryParameters.isNotEmpty)
+          'query': _formatQuery(options.queryParameters),
+        if (logBodies && options.data != null)
+          'body': _formatData(options.data, options),
+      },
+    );
     handler.next(options);
   }
 
@@ -138,15 +129,13 @@ final class LoggerDioInterceptor({
   ) {
     final request = response.requestOptions;
 
-    final logData = <String, Object?>{};
-    if (_elapsed(request) case final ms?) logData['duration_ms'] = ms;
-    if (logBodies && response.data != null) {
-      logData['body'] = _formatData(response.data, request);
-    }
-
     logger.trace(
       '← ${response.statusCode} ${request.method} ${_loggedUri(request)}',
-      data: logData,
+      data: {
+        'duration_ms': ?_elapsed(request),
+        if (logBodies && response.data != null)
+          'body': _formatData(response.data, request),
+      },
     );
     handler.next(response);
   }
@@ -155,16 +144,15 @@ final class LoggerDioInterceptor({
   void onError(DioException err, ErrorInterceptorHandler handler) {
     final request = err.requestOptions;
 
-    final logData = <String, Object?>{'type': err.type.name};
-    if (_elapsed(request) case final ms?) logData['duration_ms'] = ms;
-    if (logBodies && err.response?.data != null) {
-      logData['response_body'] = _formatData(err.response?.data, request);
-    }
-
     logger.warning(
       '✗ ${err.response?.statusCode ?? err.type.name} '
       '${request.method} ${_loggedUri(request)}',
-      data: logData,
+      data: {
+        'type': err.type.name,
+        'duration_ms': ?_elapsed(request),
+        if (logBodies && err.response?.data != null)
+          'response_body': _formatData(err.response?.data, request),
+      },
       error: _redactError(err),
       stackTrace: err.stackTrace,
     );
@@ -248,22 +236,24 @@ final class LoggerDioInterceptor({
     return DateTime.now().difference(start).inMilliseconds;
   }
 
-  Object? _formatQuery(Map<String, dynamic> query) {
-    if (_redactKeys.isEmpty) return query;
-    try {
-      return redact.redactData(
-        query,
-        _redactKeys,
-        stringifyPlatformLeaves: true,
-        encodeCustomObject: (object, redactNested) => switch (object) {
-          ListParam<Object?>(:final value) => redactNested(value),
-          _ => object,
-        },
-      );
-    } on Object catch (error) {
-      return '<unloggable query: ${error.runtimeType}>';
-    }
-  }
+  // [encode] renders the custom leaves core cannot walk.
+  Object? _redactData(
+    String what,
+    Object? data,
+    Object? Function(Object object, Object? Function(Object?) redactNested)
+    encode,
+  ) => redact.redactOrPlaceholder(
+    () => data,
+    _redactKeys,
+    what: what,
+    encodeCustomObject: (object, redactNested) => switch (object) {
+      ListParam<Object?>(:final value) => redactNested(value),
+      _ => encode(object, redactNested),
+    },
+  );
+
+  Object? _formatQuery(Map<String, dynamic> query) =>
+      _redactData('query', query, (object, _) => object);
 
   Object? _formatData(Object? data, RequestOptions request) {
     final path = _uriOf(request)?.path;
@@ -277,27 +267,14 @@ final class LoggerDioInterceptor({
     if (data case final TypedData bytes) {
       return '<${bytes.lengthInBytes}-byte body>';
     }
-    if (_redactKeys.isEmpty) return data;
-    try {
-      return redact.redactData(
-        data,
-        _redactKeys,
-        stringifyPlatformLeaves: true,
-        encodeCustomObject: (object, redactNested) {
-          if (object case ListParam<Object?>(:final value)) {
-            return redactNested(value);
-          }
-          final Object? json;
-          try {
-            json = jsonDecode(jsonEncode(object));
-          } on Object {
-            return '<${object.runtimeType}>';
-          }
-          return redactNested(json);
-        },
-      );
-    } on Object catch (error) {
-      return '<unloggable body: ${error.runtimeType}>';
-    }
+    return _redactData('body', data, (object, redactNested) {
+      final Object? json;
+      try {
+        json = jsonDecode(jsonEncode(object));
+      } on Object {
+        return '<${object.runtimeType}>';
+      }
+      return redactNested(json);
+    });
   }
 }

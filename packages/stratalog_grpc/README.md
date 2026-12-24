@@ -34,6 +34,6 @@ LoggerGrpcInterceptor(
 )
 ```
 
-`redactKeys` matches field names, so it cannot match anything on a build compiled with the `protobuf.omit_*_names` defines (the logged shape is keyed by tag numbers there), nor inside a non-protobuf message, which logs as its unparsed `toString()`. `redactBodyPaths` covers both: use it for any method whose body must never be logged on such builds. A body proto3 JSON cannot serialize (a packed `google.protobuf.Any`, a `google.protobuf.Value` with no kind) is logged as `<unloggable body: ArgumentError>`, its error type, never as its unredacted `toString()`; the call itself proceeds untouched.
+`redactKeys` matches field names, so it cannot match anything on a build compiled with the `protobuf.omit_*_names` defines (the logged shape is keyed by tag numbers there), nor inside a non-protobuf message, which logs as its unparsed `toString()`. `redactBodyPaths` covers both: use it for any method whose body must never be logged on such builds. A body that cannot be rendered — a packed `google.protobuf.Any` or a `google.protobuf.Value` with no kind, which proto3 JSON rejects, or a message whose `toString()` throws — is logged as `<unloggable body: ErrorType>` (`ArgumentError` for the first two), never as an unredacted `toString()`; the call itself proceeds untouched.
 
 See the [stratalog README](https://github.com/esenmx/stratalog) for the layer taxonomy, theming, and crash-reporting setup.

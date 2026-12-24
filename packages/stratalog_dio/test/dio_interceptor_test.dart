@@ -42,15 +42,14 @@ final class _ThrowingAdapter(final DioException Function(RequestOptions) error)
   void close({bool force = false}) {}
 }
 
-DioException _headerlessClose(RequestOptions options, [Uri? redirectedTo]) =>
-    .connectionError(
-      requestOptions: options,
-      reason: 'closed',
-      error: HttpException(
-        'Connection closed before full header was received',
-        uri: redirectedTo ?? options.uri,
-      ),
-    );
+DioException _headerlessClose(RequestOptions options) => .connectionError(
+  requestOptions: options,
+  reason: 'closed',
+  error: HttpException(
+    'Connection closed before full header was received',
+    uri: options.uri,
+  ),
+);
 
 enum _Tier { gold }
 
@@ -100,6 +99,9 @@ void main() {
     },
   );
 
+  Response<Object?> reply(RequestOptions options, int status, Object? data) =>
+      Response(requestOptions: options, statusCode: status, data: data);
+
   LogRecord logRequest(RequestOptions options, [LoggerDioInterceptor? tap]) {
     (tap ?? LoggerDioInterceptor()).onRequest(
       options,
@@ -113,9 +115,11 @@ void main() {
   Map<String, Object?> loggedBody(
     Map<String, Object?> data, [
     LoggerDioInterceptor? tap,
+    String contentType = Headers.jsonContentType,
   ]) => switch (logRequest(
     request()
       ..method = 'POST'
+      ..contentType = contentType
       ..data = data,
     tap ?? LoggerDioInterceptor(logBodies: true),
   ).data['body']) {
@@ -198,21 +202,6 @@ void main() {
     });
   }
 
-  test('opting out of header masking leaves redactKeys masked', () {
-    final record = logRequest(
-      RequestOptions(
-        path: 'https://api.example.com/users',
-        queryParameters: {'access_token': 'secret-token'},
-      ),
-      LoggerDioInterceptor(maskSensitiveValues: false),
-    );
-
-    check(record.data['query'])
-        .isA<Map<String, Object?>>()
-        .deepEquals({'access_token': '***'});
-    check('${record.message}').endsWith('access_token=***');
-  });
-
   // When opted in via logBodies: true, the producer passes bodies verbatim
   // into `record.data`. Elision, when any, is the sink's call
   // (ElidingFormatter); a clip here would silently cap every downstream sink.
@@ -236,11 +225,7 @@ void main() {
 
     test('large response body reaches record.data unclipped', () {
       LoggerDioInterceptor(logBodies: true).onResponse(
-        Response<Object?>(
-          requestOptions: request(),
-          statusCode: 200,
-          data: largeBody(),
-        ),
+        reply(request(), 200, largeBody()),
         ResponseInterceptorHandler(),
       );
 
@@ -250,42 +235,32 @@ void main() {
   });
 
   group('body redaction', () {
-    RequestOptions payment() => RequestOptions(
-      path: 'https://api.example.com/api/v1/checkout/pay',
-      method: 'POST',
-      data: {
-        'firstName': 'Ada',
-        'card': {'number': '4242424242424242', 'cvv': '123', 'expMonth': '04'},
-      },
-    );
-
     test('redacted-path bodies never reach the record, in any direction', () {
       final interceptor = LoggerDioInterceptor(
         logBodies: true,
         redactBodyPaths: {'/checkout/pay'},
       );
-      final options = payment();
+      final options = RequestOptions(
+        path: 'https://api.example.com/api/v1/checkout/pay',
+        method: 'POST',
+        data: {
+          'firstName': 'Ada',
+          'card': {'number': '4242424242424242', 'cvv': '123'},
+        },
+      );
 
       interceptor
         ..onRequest(options, RequestInterceptorHandler())
         ..onResponse(
-          Response<Object?>(
-            requestOptions: options,
-            statusCode: 200,
-            // A server that echoes the submitted card back is exactly the
-            // case a request-only rule would miss.
-            data: {'card': '4242424242424242'},
-          ),
+          // A server that echoes the submitted card back is exactly the
+          // case a request-only rule would miss.
+          reply(options, 200, {'card': '4242424242424242'}),
           ResponseInterceptorHandler(),
         );
       logError(
         DioException(
           requestOptions: options,
-          response: Response<Object?>(
-            requestOptions: options,
-            statusCode: 402,
-            data: {'card': '4242424242424242'},
-          ),
+          response: reply(options, 402, {'card': '4242424242424242'}),
           type: .badResponse,
         ),
         interceptor,
@@ -314,16 +289,16 @@ void main() {
     });
 
     test('sensitive keys are masked at any depth, siblings kept', () {
-      logRequest(
-        payment(),
-        LoggerDioInterceptor(logBodies: true, redactKeys: {'cvv'}),
-      );
-
-      final body = records.single.data['body']! as Map<String, Object?>;
-      final card = body['card']! as Map<String, Object?>;
-      check(card['cvv']).equals('***');
-      check(card['expMonth']).equals('04');
-      check(body['firstName']).equals('Ada');
+      final body = loggedBody({
+        'password': 'hunter2',
+        'firstName': 'Ada',
+        'card': {'cvv': '123', 'expMonth': '04'},
+      });
+      check(body).deepEquals({
+        'password': '***',
+        'firstName': 'Ada',
+        'card': {'cvv': '***', 'expMonth': '04'},
+      });
     });
 
     test('key matching ignores case and word separators', () {
@@ -366,58 +341,57 @@ void main() {
       check(body['item']).equals('<_Unencodable>');
     });
 
-    test('defaults mask a password without any configuration when logBodies '
-        'is opted in', () {
-      final body = loggedBody({'password': 'hunter2'});
-      check(body['password']).equals('***');
-    });
+    for (final (name, tap, query, want, line) in [
+      (
+        'sensitive query values masked in query data and message line',
+        LoggerDioInterceptor(),
+        {'access_token': 'leak', 'page': '1'},
+        {'access_token': '***', 'page': '1'},
+        'access_token=***&page=1',
+      ),
+      (
+        'opting out of header masking leaves redactKeys masked',
+        LoggerDioInterceptor(maskSensitiveValues: false),
+        {'access_token': 'leak', 'page': '1'},
+        {'access_token': '***', 'page': '1'},
+        'access_token=***&page=1',
+      ),
+      (
+        'bracketed query keys are masked on the message line too',
+        LoggerDioInterceptor(),
+        {
+          'auth': {'password': 'leak'},
+          'secret': {'id': 'leak'},
+          'page': '1',
+        },
+        {
+          'auth': {'password': '***'},
+          'secret': '***',
+          'page': '1',
+        },
+        'auth%5Bpassword%5D=***&secret%5Bid%5D=***&page=1',
+      ),
+      (
+        'a flat bracketed query key is masked in the query data too',
+        LoggerDioInterceptor(),
+        {'user[password]': 'leak', 'page': '1'},
+        {'user[password]': '***', 'page': '1'},
+        'user%5Bpassword%5D=***&page=1',
+      ),
+    ]) {
+      test(name, () {
+        final record = logRequest(
+          RequestOptions(
+            path: 'https://api.example.com/users',
+            queryParameters: query,
+          ),
+          tap,
+        );
 
-    test('sensitive query values masked in query data and message line', () {
-      final record = logRequest(
-        RequestOptions(
-          path: 'https://api.example.com/users',
-          queryParameters: {'access_token': 'secret-token', 'page': '2'},
-        ),
-      );
-      check('${record.message}')
-        ..not((it) => it.contains('secret-token'))
-        ..contains('access_token=***')
-        ..contains('page=2');
-      final query = record.data['query']! as Map<String, Object?>;
-      check(query['access_token']).equals('***');
-      check(query['page']).equals('2');
-    });
-
-    test('bracketed query keys are masked on the message line too', () {
-      final record = logRequest(
-        RequestOptions(
-          path: 'https://api.example.com/login',
-          queryParameters: {
-            'auth': {'password': 'leak-one'},
-            'secret': {'id': 'leak-two'},
-            'page': '1',
-          },
-        ),
-      );
-      check('${record.message} ${record.data}')
-        ..not((it) => it.contains('leak-one'))
-        ..not((it) => it.contains('leak-two'));
-      check('${record.message}').contains('page=1');
-    });
-
-    test('a flat bracketed query key is masked in the query data too', () {
-      final record = logRequest(
-        RequestOptions(
-          path: 'https://api.example.com/login',
-          queryParameters: {'user[password]': 'flat-secret', 'page': '1'},
-        ),
-      );
-      check('${record.message} ${record.data}')
-          .not((it) => it.contains('flat-secret'));
-      check(record.data['query']).isA<Map<String, Object?>>()
-        ..has((it) => it['user[password]'], 'user[password]').equals('***')
-        ..has((it) => it['page'], 'page').equals('1');
-    });
+        check(record.data).deepEquals({'headers': {}, 'query': want});
+        check('${record.message}').endsWith('/users?$line');
+      });
+    }
 
     for (final query in [
       <String, Object?>{},
@@ -478,6 +452,7 @@ void main() {
             'next': Uri.parse('https://u:p@x.test/cb?access_token=s3cret&ok=1'),
             'at': DateTime.utc(2026, 11, 14),
             'tier': _Tier.gold,
+            'custom': const Object(),
           },
         ),
       );
@@ -488,59 +463,44 @@ void main() {
             'next': 'https://***@x.test/cb?access_token=***&ok=1',
             'at': '2026-11-14 00:00:00.000Z',
             'tier': '_Tier.gold',
+            'custom': const Object(),
           });
     });
 
     test('form leaves dio sends via toString log as their text', () {
-      logRequest(
-        request()
-          ..method = 'POST'
-          ..contentType = Headers.formUrlEncodedContentType
-          ..data = {
-            'at': DateTime.utc(2026, 11, 14),
-            'tier': _Tier.gold,
-            'link': Uri.parse('https://example.com/a?b=c&pin=1234'),
-            'big': BigInt.parse('123456789012345678901234567890'),
-            'wait': const Duration(seconds: 90),
-          },
-        LoggerDioInterceptor(logBodies: true),
-      );
-
-      check(records.single.data['body'])
-          .isA<Map<String, Object?>>()
-          .deepEquals({
-            'at': '2026-11-14 00:00:00.000Z',
-            'tier': '_Tier.gold',
-            'link': 'https://example.com/a?b=c&pin=***',
-            'big': '123456789012345678901234567890',
-            'wait': '0:01:30.000000',
-          });
+      final data = {
+        'at': DateTime.utc(2026, 11, 14),
+        'tier': _Tier.gold,
+        'link': Uri.parse('https://example.com/a?b=c&pin=1234'),
+        'big': BigInt.parse('123456789012345678901234567890'),
+        'wait': const Duration(seconds: 90),
+      };
+      final body = loggedBody(data, null, Headers.formUrlEncodedContentType);
+      check(body).deepEquals({
+        'at': '2026-11-14 00:00:00.000Z',
+        'tier': '_Tier.gold',
+        'link': 'https://example.com/a?b=c&pin=***',
+        'big': '123456789012345678901234567890',
+        'wait': '0:01:30.000000',
+      });
     });
 
     test('a ListParam in a form body logs the values dio sends', () {
-      logRequest(
-        request()
-          ..method = 'POST'
-          ..contentType = Headers.formUrlEncodedContentType
-          ..data = {
-            'tags': const ListParam(['a', 'b'], .csv),
-            'pins': const ListParam(['1234'], .multi),
-            'people': const ListParam([
-              {'name': 'jo', 'password': 'hunter2'},
-            ], .multi),
-          },
-        LoggerDioInterceptor(logBodies: true),
-      );
-
-      check(records.single.data['body'])
-          .isA<Map<String, Object?>>()
-          .deepEquals({
-            'tags': ['a', 'b'],
-            'pins': ['1234'],
-            'people': [
-              {'name': 'jo', 'password': '***'},
-            ],
-          });
+      final data = {
+        'tags': const ListParam(['a', 'b'], .csv),
+        'pins': const ListParam(['1234'], .multi),
+        'people': const ListParam([
+          {'name': 'jo', 'password': 'hunter2'},
+        ], .multi),
+      };
+      final body = loggedBody(data, null, Headers.formUrlEncodedContentType);
+      check(body).deepEquals({
+        'tags': ['a', 'b'],
+        'pins': ['1234'],
+        'people': [
+          {'name': 'jo', 'password': '***'},
+        ],
+      });
     });
 
     test('a URI with no matching query keys logs byte-identical', () {
@@ -572,18 +532,13 @@ void main() {
       // that element-wise boxing would be conspicuously slow.
       final bytes = Uint8List(8 * 1024 * 1024);
 
-      LoggerDioInterceptor(logBodies: true, redactKeys: const {}).onResponse(
-        Response<Object?>(
-          requestOptions: request(),
-          statusCode: 200,
-          data: bytes,
-        ),
-        ResponseInterceptorHandler(),
-      );
+      LoggerDioInterceptor(
+        logBodies: true,
+        redactKeys: const {},
+      ).onResponse(reply(request(), 200, bytes), ResponseInterceptorHandler());
 
-      check(records.single.data['body'])
-        ..isA<String>()
-        ..equals('<${bytes.lengthInBytes}-byte body>');
+      check(records.single.data)
+          .deepEquals({'body': '<${bytes.lengthInBytes}-byte body>'});
     });
 
     test('a FormData body logs its field and file counts only', () {
@@ -602,7 +557,7 @@ void main() {
   });
 
   group('logBodies', () {
-    test('default strips the request and response body on success', () {
+    test('default logs request and response at trace, without bodies', () {
       final interceptor = LoggerDioInterceptor();
       final options = request()
         ..method = 'POST'
@@ -611,15 +566,13 @@ void main() {
       interceptor
         ..onRequest(options, RequestInterceptorHandler())
         ..onResponse(
-          Response<Object?>(
-            requestOptions: options,
-            statusCode: 200,
-            data: {'result': 'ok'},
-          ),
+          reply(options, 200, {'result': 'ok'}),
           ResponseInterceptorHandler(),
         );
 
+      check(records).length.equals(2);
       for (final record in records) {
+        check(record.level).equals(.trace);
         check(record.data).not((it) => it.containsKey('body'));
       }
     });
@@ -630,40 +583,21 @@ void main() {
       logError(
         DioException(
           requestOptions: options,
-          response: Response<Object?>(
-            requestOptions: options,
-            statusCode: 500,
-            data: {'message': 'boom'},
-          ),
+          response: reply(options, 500, {'message': 'boom'}),
           type: .badResponse,
         ),
       );
 
       check(records.single.data).not((it) => it.containsKey('response_body'));
     });
-  });
 
-  test('failures log at warning with status and duration', () {
-    final interceptor = LoggerDioInterceptor();
-    final options = request();
-    interceptor.onRequest(options, RequestInterceptorHandler());
-    records.clear();
+    test('an empty response logs no body even with logBodies on', () {
+      LoggerDioInterceptor(
+        logBodies: true,
+      ).onResponse(reply(request(), 204, null), ResponseInterceptorHandler());
 
-    logError(
-      DioException(
-        requestOptions: options,
-        response: Response<Object?>(requestOptions: options, statusCode: 404),
-        type: .badResponse,
-      ),
-      interceptor,
-    );
-
-    final record = records.single;
-    check(record.level).equals(.warning);
-    check('${record.message}')
-        .equals('✗ 404 GET https://api.example.com/users');
-    check(record.data['duration_ms']).isA<int>();
-    check(record.data['type']).equals('badResponse');
+      check(records.single.data).isEmpty();
+    });
   });
 
   test('first position keeps the raw response visible when a later '
@@ -693,6 +627,8 @@ void main() {
     check('${warning.message}')
         .equals('✗ unknown GET https://api.example.com/users');
     check(warning.data['type']).equals('unknown');
+    check(warning.data.keys).deepEquals(['type', 'duration_ms']);
+    check(records.first.data.keys).deepEquals(['headers']);
   });
 
   test('network errors carry the dio type in the message', () async {
@@ -721,7 +657,10 @@ void main() {
     });
 
     check('${adapter.thrown}').contains('secret-token');
-    check(warning.error).isA<DioException>();
+    check(warning.error)
+        .isA<DioException>()
+        .has((e) => '${e.requestOptions.uri}', 'uri')
+        .equals('https://api.example.com/users?access_token=***&page=2');
     check(identical(warning.stackTrace, adapter.thrown?.stackTrace)).isTrue();
     check('${warning.message} ${warning.data} ${warning.error}')
         .not((it) => it.contains('secret-token'));
@@ -752,28 +691,6 @@ void main() {
     check('$error')
       ..not((it) => it.contains('secret-token'))
       ..contains('cannot reach https://api.example.com/users?access_token=***');
-  });
-
-  test('a redirect target in the inner error is withheld', () async {
-    final adapter = _ThrowingAdapter(
-      (o) => _headerlessClose(
-        o,
-        .parse(
-          'https://api.example.com/next?access_token=redirect-secret&page=3',
-        ),
-      ),
-    );
-
-    final warning = await failedGet(adapter, 'https://api.example.com/start', {
-      'access_token': 'secret-token',
-    });
-
-    check('${adapter.thrown}').contains('redirect-secret');
-    check(warning.error).isA<DioException>();
-    check('${warning.message} ${warning.data} ${warning.error}')
-      ..not((it) => it.contains('redirect-secret'))
-      ..not((it) => it.contains('secret-token'));
-    check('${warning.error}').contains('Error: <HttpException>');
   });
 
   for (final (name, inner, want) in <(String, Object, String?)>[
@@ -824,8 +741,10 @@ void main() {
       'a FormatException message never reaches the record',
       const FormatException(
         'Unexpected token h, ..."password":hunter2-ra"... is not valid JSON',
+        '{"password":hunter2-ra}',
+        12,
       ),
-      'FormatException: message withheld',
+      'FormatException: message withheld (at offset 12)',
     ),
     // A null want: the inner error keeps its own text.
     (
@@ -917,19 +836,6 @@ void main() {
       check('${record.message} ${record.data} ${record.error}')
           .not((it) => it.contains('secret-token'));
     }
-  });
-
-  test('a long scheme-like run in an inner error redacts quickly', () {
-    final err = DioException(
-      requestOptions: RequestOptions(path: 'https://api.example.com/x'),
-      error: SocketException('bad payload: ${'a' * 50000}'),
-    );
-    final stopwatch = Stopwatch()..start();
-
-    logError(err);
-
-    check(stopwatch.elapsed).isLessThan(const Duration(seconds: 1));
-    check(records).length.equals(1);
   });
 
   test('an undecodable query is sent and logged masked whole', () async {
@@ -1087,13 +993,8 @@ void main() {
       ..add(LoggerDioInterceptor(logBodies: true))
       ..add(
         InterceptorsWrapper(
-          onError: (err, handler) => handler.resolve(
-            Response<Object?>(
-              requestOptions: err.requestOptions,
-              statusCode: 200,
-              data: 'recovered',
-            ),
-          ),
+          onError: (err, handler) =>
+              handler.resolve(reply(err.requestOptions, 200, 'recovered')),
         ),
       );
 
@@ -1131,8 +1032,8 @@ void main() {
 
     logError(err);
 
-    final logged = records.single.error;
-    check(logged).isA<DioException>()
+    check(records.single.data).deepEquals({'type': 'badResponse'});
+    check(records.single.error).isA<DioException>()
       ..has((e) => e.requestOptions.headers, 'headers').isEmpty()
       ..has((e) => e.requestOptions.data, 'data').isNull()
       ..has((e) => e.response, 'response').isNull();

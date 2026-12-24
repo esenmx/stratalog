@@ -25,30 +25,26 @@ void main() {
   });
 
   group('redactData', () {
-    test('bounds recursion depth instead of overflowing stack', () {
-      Object nested = <String, Object?>{'password': 'secret'};
-      for (var i = 0; i < 80; i++) {
-        nested = <String, Object?>{'child': nested};
-      }
-      final out = redactData(nested, defaultRedactKeys, maxDepth: 8);
-      check('$out')
-        ..contains('<max depth>')
-        ..not((it) => it.contains('secret'));
-    });
-
-    test('bounds list nesting depth too', () {
-      Object nested = 'leaf';
-      for (var i = 0; i < 80; i++) {
-        nested = [nested];
-      }
-      check('${redactData(nested, defaultRedactKeys, maxDepth: 8)}')
-        ..contains('<max depth>')
-        ..not((it) => it.contains('leaf'));
-    });
+    for (final (kind, wrap) in <(String, Object Function(Object))>[
+      ('map', (nested) => {'child': nested}),
+      ('list', (nested) => [nested]),
+    ]) {
+      test('bounds $kind nesting depth instead of overflowing stack', () {
+        Object nested = 'leaf';
+        for (var i = 0; i < 80; i++) {
+          nested = wrap(nested);
+        }
+        check('${redactData(nested, defaultRedactKeys, maxDepth: 8)}')
+          ..contains('<max depth>')
+          ..not((it) => it.contains('leaf'));
+      });
+    }
 
     test('handles cycles, TypedData, and bracketed paths', () {
       final cycle = <String, Object?>{'ok': 1};
       cycle['self'] = cycle;
+      final ids = [1];
+      final alias = {'ids': ids};
       final out = redactData(
         {
           'filter': [
@@ -56,6 +52,7 @@ void main() {
           ],
           'bytes': Uint8List.fromList([1, 2, 3]),
           'cycle': cycle,
+          'aliases': [alias, alias],
         },
         {normalizeRedactKey('filter[ssn]')},
       );
@@ -65,7 +62,21 @@ void main() {
         ],
         'bytes': '<3-byte body>',
         'cycle': {'ok': 1, 'self': '<cycle>'},
+        'aliases': [alias, alias],
       });
+    });
+
+    test('platform leaves become text, a Uri leaf masks its secrets', () {
+      final data = {
+        'next': Uri.parse('https://u:p@x.test/cb?access_token=s3cret&ok=1'),
+        'wait': const Duration(seconds: 90),
+      };
+      check(redactData(data, defaultRedactKeys))
+          .isA<Map<String, Object?>>()
+          .deepEquals({
+            'next': 'https://***@x.test/cb?access_token=***&ok=1',
+            'wait': '0:01:30.000000',
+          });
     });
 
     test('encodeCustomObject recurses with path, depth and redaction', () {
@@ -87,6 +98,21 @@ void main() {
     });
   });
 
+  test('redactOrPlaceholder names a producer or encoder throw by type', () {
+    Never fail() => throw StateError('s3cret');
+
+    check(redactOrPlaceholder(fail, defaultRedactKeys))
+        .equals('<unloggable body: StateError>');
+    check(
+      redactOrPlaceholder(
+        Object.new,
+        defaultRedactKeys,
+        what: 'query',
+        encodeCustomObject: (_, _) => fail(),
+      ),
+    ).equals('<unloggable query: StateError>');
+  });
+
   group('redactUri and scrubErrorLine', () {
     test('redacts userinfo and indexed query keys', () {
       final uri = Uri.parse(
@@ -99,11 +125,7 @@ void main() {
         ..contains('page=2')
         ..not((it) => it.contains('user:pass'))
         ..not((it) => it.contains('=123'));
-      final rel = redactUri(
-        .parse('/login?password=secret#frag'),
-        defaultRedactKeys,
-        stripAllQueries: true,
-      );
+      final rel = redactUri(.parse('/login?password=secret#frag'), null);
       check('$rel').equals('/login');
     });
 
@@ -113,13 +135,20 @@ void main() {
       check(scrubbed).equals('a' * 4095);
     });
 
+    test('an inline URL scheme matches 32 characters at most', () {
+      // Unbounded, a long run without `://` backtracks quadratically. Uri
+      // lowercases what matched, which shows where the match began.
+      check(redactUrlsInText('${'A' * 40}://u:p@h', const {}))
+          .equals('${'A' * 8}${'a' * 32}://***@h');
+    });
+
     test('describeErrorFirstLine strips URL queries and handles throwers', () {
       check(describeErrorFirstLine(ThrowsOnToString()))
           .equals('ThrowsOnToString');
       final err = StateError(
         'failed https://u:p@api.example.com/rpc?message=secret\ndump',
       );
-      check(describeErrorFirstLine(err, stripAllUrlQueries: true))
+      check(describeErrorFirstLine(err, normalizedRedactKeys: null))
         ..contains('https://***@api.example.com/rpc')
         ..not((it) => it.contains('secret'))
         ..not((it) => it.contains('u:p'))
@@ -156,6 +185,28 @@ void main() {
       check(redact(mask: false))
           .deepEquals({'accept': 'a, b', 'cookie': 'c1, c2'});
     });
+  });
+
+  test('header filters match mixed-case names in either set', () {
+    const allowlist = {'X-Trace'};
+    const sensitive = {'X-Token'};
+    const want = {'x-token': '***', 'x-trace': 't'};
+    check(
+      redactHeaderMap(
+        {'x-token': 's', 'x-trace': 't'},
+        allowlist: allowlist,
+        sensitive: sensitive,
+        maskSensitiveValues: true,
+      ),
+    ).deepEquals(want);
+    check(
+      redactHeaderEntries(
+        [('x-token', 's'), ('x-trace', 't')],
+        allowlist: allowlist,
+        sensitive: sensitive,
+        maskSensitiveValues: true,
+      ),
+    ).deepEquals(want);
   });
 
   group('clean and malformed URLs', () {

@@ -8,34 +8,6 @@ import 'package:protobuf/well_known_types/google/protobuf/struct.pb.dart';
 import 'package:stratalog_grpc/stratalog_grpc.dart';
 import 'package:test/test.dart';
 
-/// Hand-rolled proto — no protoc: a string field plus a repeated field, big
-/// enough to expose any producer-side clipping.
-final class _BigMessage extends GeneratedMessage {
-  new();
-
-  factory fromBuffer(List<int> bytes) => _BigMessage()..mergeFromBuffer(bytes);
-
-  static final BuilderInfo _info =
-      BuilderInfo('test.Big', createEmptyInstance: _BigMessage.new)
-        ..aOS(1, 'text')
-        ..pPS(2, 'items')
-        ..hasRequiredFields = false;
-
-  @override
-  BuilderInfo get info_ => _info;
-
-  @override
-  _BigMessage createEmptyInstance() => _BigMessage();
-
-  @override
-  _BigMessage clone() => _BigMessage()..mergeFromMessage(this);
-
-  String get text => $_getSZ(0);
-  set text(String value) => $_setString(0, value);
-
-  List<String> get items => $_getList(1);
-}
-
 /// Hand-rolled proto — no protoc: credential-like fields at the top level, in
 /// a nested message, in a repeated message, as map-field keys and in a Struct.
 final class _Credentials extends GeneratedMessage {
@@ -75,39 +47,34 @@ final class _Credentials extends GeneratedMessage {
   _Credentials clone() => _Credentials()..mergeFromMessage(this);
 }
 
+/// A non-protobuf message whose `toString` throws.
+final class _Unprintable {
+  @override
+  String toString() => throw StateError('poison');
+}
+
+ServiceMethod<List<int>, List<int>> _bytesMethod(
+  String name,
+  Function handler, {
+  bool streamsRequest = false,
+  bool streamsResponse = false,
+}) => ServiceMethod(
+  name,
+  handler,
+  streamsRequest,
+  streamsResponse,
+  (bytes) => bytes,
+  (value) => value,
+);
+
+ClientMethod<List<int>, List<int>> _call(String path) =>
+    ClientMethod(path, (value) => value, (bytes) => bytes);
+
 /// Hand-rolled echo service — no protoc: payloads are raw bytes.
 final class _EchoService extends Service {
   new() {
-    $addMethod(
-      ServiceMethod<List<int>, List<int>>(
-        'Echo',
-        _echo,
-        false,
-        false,
-        (bytes) => bytes,
-        (value) => value,
-      ),
-    );
-    $addMethod(
-      ServiceMethod<List<int>, List<int>>(
-        'Boom',
-        _boom,
-        false,
-        false,
-        (bytes) => bytes,
-        (value) => value,
-      ),
-    );
-    $addMethod(
-      ServiceMethod<_BigMessage, _BigMessage>(
-        'EchoBig',
-        _echoBig,
-        false,
-        false,
-        _BigMessage.fromBuffer,
-        (value) => value.writeToBuffer(),
-      ),
-    );
+    $addMethod(_bytesMethod('Echo', _echo));
+    $addMethod(_bytesMethod('Boom', _boom));
     $addMethod(
       ServiceMethod<_Credentials, _Credentials>(
         'EchoCredentials',
@@ -138,9 +105,6 @@ final class _EchoService extends Service {
     });
   }
 
-  Future<_BigMessage> _echoBig(ServiceCall call, Future<_BigMessage> request) =>
-      request;
-
   Future<_Credentials> _echoCredentials(
     ServiceCall call,
     Future<_Credentials> request,
@@ -152,21 +116,6 @@ final class _EchoClient(
   ClientChannel super.channel, {
   super.interceptors,
 }) extends Client {
-  static final _echo = ClientMethod<List<int>, List<int>>(
-    '/test.Echo/Echo',
-    (value) => value,
-    (bytes) => bytes,
-  );
-  static final _boom = ClientMethod<List<int>, List<int>>(
-    '/test.Echo/Boom',
-    (value) => value,
-    (bytes) => bytes,
-  );
-  static final _echoBig = ClientMethod<_BigMessage, _BigMessage>(
-    '/test.Echo/EchoBig',
-    (value) => value.writeToBuffer(),
-    _BigMessage.fromBuffer,
-  );
   static final _echoCredentials = ClientMethod<_Credentials, _Credentials>(
     '/test.Echo/EchoCredentials',
     (value) => value.writeToBuffer(),
@@ -174,70 +123,27 @@ final class _EchoClient(
   );
 
   ResponseFuture<List<int>> echo(List<int> request, {CallOptions? options}) =>
-      $createUnaryCall(_echo, request, options: options);
+      $createUnaryCall(_call('/test.Echo/Echo'), request, options: options);
 
   ResponseFuture<List<int>> boom(List<int> request, {CallOptions? options}) =>
-      $createUnaryCall(_boom, request, options: options);
-
-  ResponseFuture<_BigMessage> echoBig(_BigMessage request) =>
-      $createUnaryCall(_echoBig, request);
+      $createUnaryCall(_call('/test.Echo/Boom'), request, options: options);
 
   ResponseFuture<_Credentials> echoCredentials(_Credentials request) =>
       $createUnaryCall(_echoCredentials, request);
+
+  ResponseFuture<_Unprintable> echoUnprintable() => $createUnaryCall(
+    ClientMethod('/test.Echo/Echo', (_) => [0], (_) => _Unprintable()),
+    _Unprintable(),
+  );
 }
 
 final class _StreamService extends Service {
   new() {
-    $addMethod(
-      ServiceMethod<List<int>, List<int>>(
-        'BoomStream',
-        _boomStream,
-        false,
-        true,
-        (bytes) => bytes,
-        (value) => value,
-      ),
-    );
-    $addMethod(
-      ServiceMethod<List<int>, List<int>>(
-        'FineStream',
-        _fineStream,
-        false,
-        true,
-        (bytes) => bytes,
-        (value) => value,
-      ),
-    );
-    $addMethod(
-      ServiceMethod<List<int>, List<int>>(
-        'TickStream',
-        _tickStream,
-        false,
-        true,
-        (bytes) => bytes,
-        (value) => value,
-      ),
-    );
-    $addMethod(
-      ServiceMethod<List<int>, List<int>>(
-        'Collect',
-        _collect,
-        true,
-        false,
-        (bytes) => bytes,
-        (value) => value,
-      ),
-    );
-    $addMethod(
-      ServiceMethod<List<int>, List<int>>(
-        'CollectBoom',
-        _collectBoom,
-        true,
-        false,
-        (bytes) => bytes,
-        (value) => value,
-      ),
-    );
+    $addMethod(_bytesMethod('BoomStream', _boomStream, streamsResponse: true));
+    $addMethod(_bytesMethod('FineStream', _fineStream, streamsResponse: true));
+    $addMethod(_bytesMethod('TickStream', _tickStream, streamsResponse: true));
+    $addMethod(_bytesMethod('Collect', _collect, streamsRequest: true));
+    $addMethod(_bytesMethod('CollectBoom', _collectBoom, streamsRequest: true));
   }
 
   @override
@@ -301,41 +207,28 @@ final class _StreamClient(
   ClientChannel super.channel, {
   super.interceptors,
 }) extends Client {
-  static ClientMethod<List<int>, List<int>> _method(String name) =>
-      ClientMethod('/test.Stream/$name', (value) => value, (bytes) => bytes);
-
-  static final ClientMethod<List<int>, List<int>> _boomStream = _method(
-    'BoomStream',
-  );
-  static final ClientMethod<List<int>, List<int>> _fineStream = _method(
-    'FineStream',
-  );
-  static final ClientMethod<List<int>, List<int>> _tickStream = _method(
-    'TickStream',
-  );
-  static final ClientMethod<List<int>, List<int>> _collect = _method('Collect');
-  static final ClientMethod<List<int>, List<int>> _collectBoom = _method(
-    'CollectBoom',
-  );
-
   ResponseStream<List<int>> boomStream(List<int> request) =>
-      $createStreamingCall(_boomStream, .value(request));
+      $createStreamingCall(_call('/test.Stream/BoomStream'), .value(request));
 
   ResponseStream<List<int>> fineStream(
     List<int> request, {
     CallOptions? options,
-  }) => $createStreamingCall(_fineStream, .value(request), options: options);
+  }) => $createStreamingCall(
+    _call('/test.Stream/FineStream'),
+    .value(request),
+    options: options,
+  );
 
   ResponseStream<List<int>> tickStream(List<int> request) =>
-      $createStreamingCall(_tickStream, .value(request));
+      $createStreamingCall(_call('/test.Stream/TickStream'), .value(request));
 
   // Mirrors the protoc-generated client-streaming stub shape: the streaming
   // interceptor seam, consumed through `.single`.
   ResponseFuture<List<int>> collect(Stream<List<int>> requests) =>
-      $createStreamingCall(_collect, requests).single;
+      $createStreamingCall(_call('/test.Stream/Collect'), requests).single;
 
   ResponseFuture<List<int>> collectBoom(Stream<List<int>> requests) =>
-      $createStreamingCall(_collectBoom, requests).single;
+      $createStreamingCall(_call('/test.Stream/CollectBoom'), requests).single;
 }
 
 final class _RejectedCall<Q, R>(
@@ -379,12 +272,19 @@ extension on Subject<LogRecord> {
   void isStrippedFailure(String code, String message, String errorCode) {
     has((r) => r.level, 'level').equals(.warning);
     has((r) => r.data['error_code'], 'error_code').equals(errorCode);
+    has((r) => r.stackTrace, 'stackTrace').isNotNull();
     withholds('secret-session');
     has((r) => r.error, 'error').isA<GrpcError>()
       ..has((e) => e.codeName, 'codeName').equals(code)
       ..has((e) => e.message, 'message').equals(message)
       ..has((e) => e.trailers, 'trailers').isNotNull().isEmpty();
   }
+}
+
+extension on Subject<GrpcError> {
+  // The caller's error is the original, not the stripped copy the tap logs.
+  void keepsTrailers() =>
+      has((e) => e.trailers, 'trailers').isNotNull().containsKey('set-cookie');
 }
 
 extension on Subject<Object?> {
@@ -405,9 +305,11 @@ void main() {
 
     server = .create(services: [_EchoService(), _StreamService()]);
     addTearDown(server.shutdown);
-    await server.serve(address: 'localhost', port: 0);
+    // Not 'localhost': that listens on its first address only (::1 on macOS)
+    // but connects to 127.0.0.1 first, where another program may own the port.
+    await server.serve(address: '127.0.0.1', port: 0);
     channel = ClientChannel(
-      'localhost',
+      '127.0.0.1',
       port: server.port!,
       options: const ChannelOptions(credentials: .insecure()),
     );
@@ -435,6 +337,7 @@ void main() {
     check(reply).deepEquals([1, 2, 3]);
     check(records.map((r) => '${r.message}'))
         .deepEquals(['→ /test.Echo/Echo', '← OK /test.Echo/Echo']);
+    check(records.map((r) => r.level)).every((it) => it.equals(.trace));
     check(records.last.data['duration_ms']).isA<int>();
   });
 
@@ -463,12 +366,7 @@ void main() {
   });
 
   test('failure logs status, error-code trailer, and still throws', () async {
-    await check(client.boom([0])).throws<GrpcError>(
-      (it) => it
-          .has((e) => e.trailers, 'trailers')
-          .isNotNull()
-          .containsKey('set-cookie'),
-    );
+    await check(client.boom([0])).throws<GrpcError>((it) => it.keepsTrailers());
     await settle();
 
     final record = records.last;
@@ -515,36 +413,34 @@ void main() {
       channel,
       interceptors: [LoggerGrpcInterceptor(logBodies: true)],
     );
-    final message = _BigMessage()
-      ..text = 'a' * 5000
-      ..items.addAll(List.generate(150, (i) => 'item_$i'));
-    // Fresh expected copy per assertion — comparing the logged body against
-    // the instance handed to the client would pass even if the producer
-    // clipped it in place.
-    Map<String, Object?> expectedBody() => {
-      'text': 'a' * 5000,
-      'items': List.generate(150, (i) => 'item_$i'),
+    // Fresh copy per use — comparing the logged body against the instance
+    // handed to the client would pass even if the producer clipped it in place.
+    Map<String, Object?> body() => {
+      'user': 'a' * 5000,
+      'history': [
+        for (var i = 0; i < 150; i++) {'user': 'item_$i'},
+      ],
     };
 
-    final reply = await bodyClient.echoBig(message);
+    final reply = await bodyClient.echoCredentials(.fromJson(body()));
     await settle();
 
-    check(reply.text).length.equals(5000);
+    check(reply).equals(.fromJson(body()));
     check(records.first.data['request_body']! as Map<String, Object?>)
-        .deepEquals(expectedBody());
+        .deepEquals(body());
     check(records.last.data['response_body']! as Map<String, Object?>)
-        .deepEquals(expectedBody());
+        .deepEquals(body());
   });
 
   test('logBodies defaults to false and pins the release shape — no body keys '
       'ever', () async {
-    await client.echoBig(_BigMessage()..text = 'user-payload');
+    await client.echoCredentials(.fromJson({'user': 'user-payload'}));
     await check(client.boom([0])).throws<GrpcError>();
     await settle();
 
     check(records.map((r) => '${r.message}')).deepEquals([
-      '→ /test.Echo/EchoBig',
-      '← OK /test.Echo/EchoBig',
+      '→ /test.Echo/EchoCredentials',
+      '← OK /test.Echo/EchoCredentials',
       '→ /test.Echo/Boom',
       '✗ NOT_FOUND /test.Echo/Boom',
     ]);
@@ -558,15 +454,20 @@ void main() {
   });
 
   test('protoLogShape under name stripping is the tag-keyed map', () {
-    final message = _BigMessage()
-      ..text = 'hi'
-      ..items.addAll(['a', 'b']);
+    final message = _Credentials.fromJson({
+      'user': 'hi',
+      'history': [
+        {'user': 'a'},
+      ],
+    });
 
     check(protoLogShape(message, namesStripped: true))
         .isA<Map<String, Object?>>()
         .deepEquals({
           '1': 'hi',
-          '2': ['a', 'b'],
+          '6': [
+            {'1': 'a'},
+          ],
         });
   });
 
@@ -606,14 +507,16 @@ void main() {
       ).echo([0], options: CallOptions(metadata: metadata));
       await settle();
 
+      check(records.map((r) => '${r.message}'))
+          .deepEquals(['→ /test.Echo/Echo', '← OK /test.Echo/Echo']);
       check(records.first.data).deepEquals({'metadata': want});
+      check(records.last.data.keys).deepEquals(['duration_ms']);
     });
   }
 
-  for (final (kind, arrow, okLine, path, call)
+  for (final (kind, arrow, path, call)
       in <
         (
-          String,
           String,
           String,
           String,
@@ -623,7 +526,6 @@ void main() {
         (
           'unary',
           '→',
-          '← OK',
           '/test.Echo/Echo',
           (tap, options) => _EchoClient(
             channel,
@@ -633,7 +535,6 @@ void main() {
         (
           'stream',
           '⇄',
-          '⇄ done',
           '/test.Stream/FineStream',
           (tap, options) => _StreamClient(
             channel,
@@ -660,43 +561,27 @@ void main() {
       }
     });
 
-    test('$kind control-character sensitive value: grpc trims it and sends, '
-        'the value stays masked', () async {
-      await call([
-        LoggerGrpcInterceptor(),
-      ], CallOptions(metadata: {'authorization': 'Bearer secret-token\n'}));
-      await settle();
+    for (final (type, error) in <(String, Object)>[
+      ('FormatException', const FormatException('"Bearer secret-token"')),
+      ('ArgumentError', ArgumentError.value('Bearer secret-token', 'value')),
+    ]) {
+      test('$kind $type failure is attached as its type alone, '
+          'even for a value the logger never saw — the caller keeps the '
+          'original', () async {
+        await check(
+          call([
+            LoggerGrpcInterceptor(),
+            _RejectingInterceptor(error),
+          ], CallOptions()),
+        ).throws<Object>((it) => it.identicalTo(error));
+        await settle();
 
-      check(records.map((r) => '${r.message}'))
-          .deepEquals(['$arrow $path', '$okLine $path']);
-      check(records.first.data['metadata'])
-          .isA<Map<String, Object?>>()
-          .deepEquals({'authorization': '***'});
-      for (final record in records) {
+        final record = records.last;
+        check('${record.message}').equals('✗ - $path');
         check(record).withholds('secret-token');
-      }
-    });
-
-    test('$kind FormatException failure is attached as its type alone, '
-        'even for a value the logger never saw — the caller keeps the '
-        'original', () async {
-      const error = FormatException(
-        'Invalid HTTP header field value: "Bearer secret-token"',
-      );
-
-      await check(
-        call([
-          LoggerGrpcInterceptor(),
-          _RejectingInterceptor(error),
-        ], CallOptions()),
-      ).throws<FormatException>((it) => it.identicalTo(error));
-      await settle();
-
-      final record = records.last;
-      check('${record.message}').equals('✗ - $path');
-      check(record).withholds('secret-token');
-      check(record.error).equals('FormatException');
-    });
+        check(record.error).equals(type);
+      });
+    }
   }
 
   test('other non-GrpcError failure is attached as its first line, withheld '
@@ -740,97 +625,78 @@ void main() {
   }
 
   const credentialUrl = 'https://auth.example.com/cb?access_token=secret-token';
-  for (final (kind, error) in <(String, Object)>[
-    ('peer status', const GrpcError.unknown('upstream $credentialUrl')),
-    ('non-GrpcError failure', StateError('upstream $credentialUrl')),
+  final longText = 'upstream $credentialUrl ${'x' * 300}\n#0 at';
+  for (final (kind, error, clip) in <(String, Object, String)>[
+    ('peer status', GrpcError.unknown(longText), '…(+98 chars)'),
+    ('non-GrpcError failure', StateError(longText), '…(+109 chars)'),
   ]) {
-    test('$kind masks a redactKeys query value in a URL it carries', () async {
+    test('$kind masks a redactKeys query value and clips at 256', () async {
       await check(rejectingClient(error).echo([0]))
           .throws<Object>((it) => it.identicalTo(error));
       await settle();
 
       final record = records.last;
       check(record).withholds('secret-token');
-      check('${record.error}').contains('access_token=***');
+      check(record).withholds('#0 at');
+      check('${record.error}')
+        ..contains('access_token=***')
+        ..contains(clip);
+      check(record.data.keys).deepEquals(['duration_ms']);
     });
   }
 
-  test('a call-setup failure masks a sensitive value of any length — peer '
-      'statuses spare short ones', () async {
-    await check(
-      client.echo(
-        [0],
-        options: CallOptions(
-          metadata: {'x-api-key': 'tok'},
-          providers: [
-            (metadata, uri) => throw StateError('refresh failed for "tok"'),
-          ],
-        ),
-      ),
-    ).throws<GrpcError>();
-    await settle();
-
-    check(records.last.error).grpcMessage
-        .equals('Error making call: Bad state: refresh failed for "***"');
-  });
-
-  test('a call-setup failure keeps its reason, the sensitive value it echoes '
-      'masked — the caller keeps the original', () async {
-    await check(
-      client.echo(
-        [0],
-        options: CallOptions(
-          metadata: {'authorization': 'Bearer secret-token'},
-          providers: [
-            (metadata, uri) =>
-                throw StateError('refresh failed for "Bearer secret-token"'),
-          ],
-        ),
-      ),
-    ).throws<GrpcError>(
-      (it) => it
-          .has((e) => e.message, 'message')
-          .isNotNull()
-          .contains('secret-token'),
-    );
-    await settle();
-
-    final record = records.last;
-    check(record).withholds('secret-token');
-    check(record.error).grpcMessage
-        .equals('Error making call: Bad state: refresh failed for "***"');
-  });
-
-  for (final (type, throwError) in <(String, Never Function())>[
+  for (final (name, metadata, throwError, want) in [
     (
-      'ArgumentError',
+      'a call-setup failure masks a sensitive value of any length — peer '
+          'statuses spare short ones',
+      {'x-api-key': 'tok'},
+      () => throw StateError('refresh failed for "tok"'),
+      'Bad state: refresh failed for "***"',
+    ),
+    (
+      'a call-setup failure is clipped at 256 characters',
+      <String, String>{},
+      () => throw StateError('x' * 300),
+      'Bad state: ${'x' * 226}…(+74 chars)',
+    ),
+    (
+      'call-setup ArgumentError from MetadataProvider withholds unseen token '
+          'and strips multiline source',
+      <String, String>{},
       () => throw ArgumentError.value(
         'Bearer provider-secret',
         'value',
         'Contains invalid characters',
       ),
+      'ArgumentError',
     ),
     (
-      'FormatException',
+      'call-setup FormatException from MetadataProvider withholds unseen token '
+          'and strips multiline source',
+      <String, String>{},
       () => throw const FormatException(
         'Invalid HTTP header field value',
         'Bearer provider-secret\nextra-line-secret',
       ),
+      'FormatException',
     ),
   ]) {
-    test('call-setup $type from MetadataProvider withholds unseen token and '
-        'strips multiline source', () async {
+    test(name, () async {
       await check(
-        client.echo([
-          0,
-        ], options: CallOptions(providers: [(metadata, uri) => throwError()])),
+        client.echo(
+          [0],
+          options: CallOptions(
+            metadata: metadata,
+            providers: [(_, _) => throwError()],
+          ),
+        ),
       ).throws<GrpcError>();
       await settle();
 
       final record = records.last;
       check(record).withholds('provider-secret');
       check(record).withholds('extra-line-secret');
-      check(record.error).grpcMessage.equals('Error making call: $type');
+      check(record.error).grpcMessage.equals('Error making call: $want');
     });
   }
 
@@ -839,20 +705,57 @@ void main() {
       client.boom(
         [1],
         options: CallOptions(
-          metadata: {'authorization': 'Bearer echoed-peer-secret'},
+          // grpc sends values trimmed: the echo carries no newline.
+          metadata: {'authorization': 'Bearer echoed-peer-secret\n'},
         ),
       ),
     ).throws<GrpcError>(
-      (it) => it
-          .has((e) => e.message, 'message')
-          .isNotNull()
-          .contains('echoed-peer-secret'),
+      (it) => it.grpcMessage.isNotNull().contains('echoed-peer-secret'),
     );
     await settle();
 
     final record = records.last;
     check(record).withholds('echoed-peer-secret');
     check(record.error).grpcMessage.equals('invalid token ***');
+  });
+
+  test('a name added to both metadata sets later is masked', () async {
+    final allowlist = <String>{};
+    final sensitive = <String>{};
+    final client = _EchoClient(
+      channel,
+      interceptors: [
+        LoggerGrpcInterceptor(
+          metadataAllowlist: allowlist,
+          sensitiveMetadata: sensitive,
+        ),
+      ],
+    );
+    allowlist.add('x-token');
+    sensitive.add('x-token');
+
+    await client.echo([
+      0,
+    ], options: CallOptions(metadata: {'x-token': 's3cret'}));
+    await settle();
+
+    check(records.first.data).deepEquals({
+      'metadata': {'x-token': '***'},
+    });
+  });
+
+  test('a mixed-case sensitiveMetadata entry masks error text too', () async {
+    final rejecting = rejectingClient(
+      StateError('rejected "tok"'),
+      LoggerGrpcInterceptor(sensitiveMetadata: {'X-Token'}),
+    );
+
+    await check(
+      rejecting.echo([0], options: CallOptions(metadata: {'X-TOKEN': 'tok'})),
+    ).throws<StateError>();
+    await settle();
+
+    check(records.last.error).equals('StateError: Bad state: rejected "***"');
   });
 
   group('logged bodies with logBodies on:', () {
@@ -915,13 +818,13 @@ void main() {
     };
     Future<void> sendCredentials(_EchoClient client) =>
         client.echoCredentials(.fromJson(credentials));
-    Future<void> sendBig(_EchoClient client) =>
-        client.echoBig(_BigMessage()..text = 'hi');
     Future<void> sendBytes(_EchoClient client) => client.echo([1, 2, 3]);
     Future<void> sendUnserializable(_EchoClient client) =>
         client.echoCredentials(
           _Credentials()..setField(8, Struct()..fields['kindless'] = Value()),
         );
+    Future<void> sendUnprintable(_EchoClient client) =>
+        client.echoUnprintable();
 
     for (final (name, tap, send, want) in [
       (
@@ -970,16 +873,22 @@ void main() {
         'an unmatched method path keeps the body',
         LoggerGrpcInterceptor(
           logBodies: true,
-          redactBodyPaths: {'/test.Echo/EchoCredentials'},
+          redactBodyPaths: {'/test.Echo/Boom'},
         ),
-        sendBig,
-        {'text': 'hi'},
+        sendCredentials,
+        defaultsMasked,
       ),
       (
         'a body proto3 JSON rejects logs a placeholder, the call goes through',
         LoggerGrpcInterceptor(logBodies: true),
         sendUnserializable,
         '<unloggable body: ArgumentError>',
+      ),
+      (
+        'a throwing toString logs a placeholder, the call goes through',
+        LoggerGrpcInterceptor(logBodies: true),
+        sendUnprintable,
+        '<unloggable body: StateError>',
       ),
     ]) {
       test('$name — request and response', () async {
@@ -1007,12 +916,8 @@ void main() {
 
     test('failed stream logs warning with status, not done', () async {
       final responses = client.boomStream([0]);
-      await check(responses.toList()).throws<GrpcError>(
-        (it) => it
-            .has((e) => e.trailers, 'trailers')
-            .isNotNull()
-            .containsKey('set-cookie'),
-      );
+      await check(responses.toList())
+          .throws<GrpcError>((it) => it.keepsTrailers());
       await settle();
 
       check(records.map((r) => '${r.message}')).deepEquals([
@@ -1023,7 +928,11 @@ void main() {
     });
 
     test('clean stream logs the done line exactly once', () async {
-      final values = await client.fineStream([0]).toList();
+      final responses = client.fineStream([
+        0,
+      ], options: CallOptions(metadata: {'cookie': 'sid=secret'}));
+      final values = await responses.toList();
+      check(await responses.trailers).containsKey('grpc-status');
       await settle();
 
       check(values).deepEquals([
@@ -1034,6 +943,8 @@ void main() {
         '⇄ /test.Stream/FineStream',
         '⇄ done /test.Stream/FineStream',
       ]);
+      check(records.map((r) => r.level)).every((it) => it.equals(.trace));
+      check(records.last.data.keys).deepEquals(['duration_ms']);
       check(records.last.data['duration_ms']).isA<int>();
     });
 
@@ -1093,12 +1004,8 @@ void main() {
     });
 
     test('client-streaming single logs the failure once with status', () async {
-      await check(client.collectBoom(.value([0]))).throws<GrpcError>(
-        (it) => it
-            .has((e) => e.trailers, 'trailers')
-            .isNotNull()
-            .containsKey('set-cookie'),
-      );
+      await check(client.collectBoom(.value([0])))
+          .throws<GrpcError>((it) => it.keepsTrailers());
       await settle();
 
       check(records.map((r) => '${r.message}')).deepEquals([

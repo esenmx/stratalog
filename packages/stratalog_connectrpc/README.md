@@ -14,7 +14,7 @@ By default (`logBodies: false`), records emit only stripping-proof fields: the l
 
 ## Body redaction
 
-Masking is on by default once `logBodies` is on: credential-like keys are masked as `***` at any depth of the logged request and response bodies — nested messages, elements of repeated fields, keys of map fields and `google.protobuf.Struct` content — and procedures matched by `redactBodyPaths` log `*** redacted body ***` instead of either body. Stream messages are never logged. A body that cannot be rendered — a `google.protobuf.Any` holding any type (the tap passes no `TypeRegistry`), or a message whose `toString()` throws — logs `<unloggable body: ArgumentError>`, its error type, and never fails the call.
+Masking is on by default once `logBodies` is on: credential-like keys are masked as `***` at any depth of the logged request and response bodies — nested messages, elements of repeated fields, keys of map fields and `google.protobuf.Struct` content — and procedures matched by `redactBodyPaths` log `*** redacted body ***` instead of either body. Stream messages are never logged. A body that cannot be rendered — a `google.protobuf.Any` holding any type (the tap passes no `TypeRegistry`), or a message whose `toString()` throws — logs `<unloggable body: ErrorType>` (`ArgumentError` for an `Any`) and never fails the call.
 
 ```dart
 loggerConnectInterceptor(

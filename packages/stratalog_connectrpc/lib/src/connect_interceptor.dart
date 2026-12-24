@@ -62,8 +62,7 @@ const bool _namesStripped =
 /// Stream messages are never logged. A body that cannot be rendered — a
 /// `google.protobuf.Any` holding any type (the tap passes no `TypeRegistry`),
 /// or a message whose `toString()` throws — logs
-/// `'<unloggable body: ArgumentError>'`, its error type, and never fails the
-/// call.
+/// `'<unloggable body: ErrorType>'` and never fails the call.
 ///
 /// [redactKeys] (default [defaultRedactKeys]) names the body keys whose
 /// values are replaced with `'***'`, whatever their type, at any depth of the
@@ -99,12 +98,6 @@ Interceptor loggerConnectInterceptor({
   Set<String> redactBodyPaths = const {},
   String errorCodeTrailer = 'error-code',
 }) {
-  final normalizedAllowlist = {
-    for (final key in headerAllowlist) key.toLowerCase(),
-  };
-  final normalizedSensitive = {
-    for (final key in sensitiveHeaders) key.toLowerCase(),
-  };
   final normalizedRedactKeys = {
     for (final key in redactKeys) normalizeRedactKey(key),
   };
@@ -117,7 +110,6 @@ Interceptor loggerConnectInterceptor({
       Object? body(Object message) => bodyRedacted
           ? redactedBodyPlaceholder
           : _formatMessage(message, normalizedRedactKeys);
-      final logBody = logBodies ? body : null;
 
       void logFailure(Object error, StackTrace stackTrace) {
         final connect = error is ConnectException ? error : null;
@@ -156,13 +148,12 @@ Interceptor loggerConnectInterceptor({
         data: {
           'headers': redactHeaderEntries(
             request.headers.entries.map((e) => (e.name, e.value)),
-            allowlist: normalizedAllowlist,
-            sensitive: normalizedSensitive,
+            allowlist: headerAllowlist,
+            sensitive: sensitiveHeaders,
             maskSensitiveValues: maskSensitiveValues,
           ),
-          if (request case UnaryRequest<I, O>(:final message)
-              when logBody != null)
-            'request_body': logBody(message),
+          if (request case UnaryRequest<I, O>(:final message) when logBodies)
+            'request_body': body(message),
         },
       );
 
@@ -174,8 +165,7 @@ Interceptor loggerConnectInterceptor({
               '← OK $procedure',
               data: {
                 'duration_ms': watch.elapsedMilliseconds,
-                if (logBody case final log?)
-                  'response_body': log(response.message),
+                if (logBodies) 'response_body': body(response.message),
               },
             );
             return response;
@@ -206,31 +196,21 @@ Object _withheld(Object error) => switch (error) {
     ConnectException(code, '${cause.runtimeType}'),
   ConnectException(:final code, :final message) => ConnectException(
     code,
-    scrubErrorLine(message, stripAllUrlQueries: true),
+    scrubErrorLine(message, normalizedRedactKeys: null),
   ),
   // dart:io and http2 echo a rejected header value, masked or not.
   FormatException() || ArgumentError() => '${error.runtimeType}',
-  _ => describeErrorFirstLine(error, stripAllUrlQueries: true),
+  _ => describeErrorFirstLine(error, normalizedRedactKeys: null),
 };
 
 // A best-effort mapping to structure so ElidingFormatter can clip the leaves.
 // Must never throw: the request body is logged before `next` runs, so a
-// throw would cancel the call. The caught error's text can echo the body.
-Object? _formatMessage(Object message, Set<String> normalizedRedactKeys) {
-  try {
-    return switch (message) {
-      final GeneratedMessage msg when normalizedRedactKeys.isEmpty =>
-        protoLogShape(msg),
-      final GeneratedMessage msg => redactData(
-        protoLogShape(msg),
-        normalizedRedactKeys,
-      ),
-      final other => other.toString(),
-    };
-  } on Object catch (error) {
-    return '<unloggable body: ${error.runtimeType}>';
-  }
-}
+// throw would cancel the call.
+Object? _formatMessage(Object message, Set<String> normalizedRedactKeys) =>
+    redactOrPlaceholder(
+      () => message is GeneratedMessage ? protoLogShape(message) : '$message',
+      normalizedRedactKeys,
+    );
 
 /// Loggable shape of [message]: proto3 JSON normally; on a build compiled
 /// with any `protobuf.omit_*_names` define (name metadata tree-shaken) the
