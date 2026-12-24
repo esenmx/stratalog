@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,7 +11,6 @@ import (
 	"github.com/samber/lo"
 
 	"github.com/esenmx/stratalog/tools/strata/record"
-	"github.com/esenmx/stratalog/tools/strata/vmservice"
 )
 
 // keyed is a record whose data has n top-level keys k00…, each a nested
@@ -59,14 +59,18 @@ func TestOpeningTheBottomRecordScrollsItIntoView(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := newModel(t, append(numbered("filler %02d", 0, 30), keyed(99, 3))...) // following: rec 99 sits on the bottom line
 			send(m, key(tc.key))
-			if s := screen(m); !strings.Contains(s, tc.want) || !strings.Contains(s, tc.last) {
-				t.Errorf("%s on the bottom header left its rows below the screen:\n%s", tc.key, s)
-			}
+			checkShows(t, m, tc.want, tc.last)
 			if header(t, m) != "rec 99" {
 				t.Errorf("%s moved the cursor off its header", tc.key)
 			}
 		})
 	}
+}
+
+func TestClosingATallLastRecordLeavesNoBlankSpace(t *testing.T) {
+	m := newModel(t, append(numbered("filler %02d", 0, 30), keyed(99, 30))...)
+	send(m, keys("enter", "enter")...)
+	checkShows(t, m, "filler 12", "filler 29", "rec 99") // the last 19 rows fill the body
 }
 
 func TestStepsPastTheNewestRecordKeepFollowing(t *testing.T) {
@@ -112,12 +116,7 @@ func TestPageUpFromInsideARecordShowsAllOfThePreviousRecord(t *testing.T) {
 			send(m, key("w"))
 		}
 		send(m, key("E"), key("g"))
-		for range 100 {
-			if send(m, key("j")); m.onHeader() && header(t, m) == "rec 2" {
-				break
-			}
-		}
-		if header(t, m) != "rec 2" {
+		if !pressTo(m, key("j"), func() bool { return m.onHeader() && header(t, m) == "rec 2" }) {
 			t.Fatal("j never reached rec 2")
 		}
 		stepInside(t, m)
@@ -136,6 +135,37 @@ func TestPageUpFromInsideARecordShowsAllOfThePreviousRecord(t *testing.T) {
 				t.Errorf("wrap=%v: PgUp from inside rec 2 never showed rec 1's %s", wrap, k)
 			}
 		}
+	}
+}
+
+func TestPagingInsideARecordMovesOnePageEachWay(t *testing.T) {
+	long := network()
+	long.Data = json.RawMessage("{" + strings.Join(lo.Times(20, func(i int) string {
+		return fmt.Sprintf(`"k%02d":%q`, i, strings.Repeat("x", 70))
+	}), ",") + "}")
+	for name, tc := range map[string]struct {
+		rec   record.Record
+		width int
+		keys  []string
+		rows  int // in a page of 8 lines, the 9-line body less one
+	}{
+		"unwrapped":                  {keyed(1, 20), 120, []string{"enter"}, 8},
+		"wrapped":                    {keyed(1, 20), 120, []string{"enter", "w"}, 8},
+		"wrapped, three lines a row": {long, 40, []string{"enter", "w"}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := sizedModel(t, tc.width, 10, tc.rec)
+			send(m, keys(tc.keys...)...)
+			stepInside(t, m)
+			send(m, keys("down", "down")...) // far enough in for PgUp to overshoot
+			from := m.cursor
+			if send(m, key("pgdown")); m.cursor != from+tc.rows {
+				t.Fatalf("PgDn moved %d rows, want %d", m.cursor-from, tc.rows)
+			}
+			if send(m, key("pgup")); m.cursor != from {
+				t.Errorf("PgUp came back to row %d, want %d", m.cursor, from)
+			}
+		})
 	}
 }
 
@@ -163,6 +193,7 @@ func TestRightAtFullDepthStepsInsideAndEscReturns(t *testing.T) {
 	flat := network()
 	flat.Message, flat.Data = "rec 1", json.RawMessage(`{"a":1,"b":2}`)
 	m := newModel(t, flat, keyed(2, 2))
+	send(m, filterBy("rec")...)
 	send(m, key("g"), key("right"), key("right"))
 	if r, _ := m.current(); r.kind != rowCaller {
 		t.Fatalf("→ on a fully open record with nothing expandable: row kind %d, want its first row", r.kind)
@@ -172,8 +203,12 @@ func TestRightAtFullDepthStepsInsideAndEscReturns(t *testing.T) {
 		t.Fatalf("down inside walked to %q, want b", cursorAt(m))
 	}
 	send(m, key("esc"))
+	if header(t, m) != "rec 1" || m.query != "rec" {
+		t.Errorf("esc did not return to the record header with the filter kept (query %q)", m.query)
+	}
+	send(m, keys("right", "E", "E")...)
 	if header(t, m) != "rec 1" {
-		t.Error("esc did not return to the record header")
+		t.Error("closing every record from inside one did not land on its header")
 	}
 }
 
@@ -194,13 +229,12 @@ func TestHeaderFoldKeysStepRaggedLevels(t *testing.T) {
 	if got := open(); got != "a" {
 		t.Fatalf("setup: open %q, want a", got)
 	}
-	send(m, key("right"))
-	if got := open(); got != "a,b" {
-		t.Errorf("→ opened %q, want the shallowest closed level: a,b", got)
-	}
-	send(m, key("right"), key("left"))
-	if got := open(); got != "a,b" {
-		t.Errorf("← left %q open, want only the deepest open level closed: a,b", got)
+	// → opens every node of the shallowest closed level, ← closes every node of
+	// the deepest open one.
+	for i, step := range [][2]string{{"right", "a,b"}, {"right", "a,x,b"}, {"left", "a,b"}, {"left", ""}, {"right", "a,b"}} {
+		if send(m, key(step[0])); open() != step[1] {
+			t.Errorf("step %d (%s): open %q, want %q", i, step[0], open(), step[1])
+		}
 	}
 }
 
@@ -228,17 +262,14 @@ func TestTabVisitsEveryExpandableRowInOrder(t *testing.T) {
 	}
 
 	// Closed rows hide what they hold: Tab skips it.
-	send(m, key("E"), key("g"))
-	for _, k := range []string{"tab", "tab", "right", "tab", "tab", "tab"} {
-		send(m, key(k))
-	}
+	send(m, keys("E", "g", "tab", "tab", "right", "tab", "tab", "tab")...)
 	if cursorAt(m) != "c" {
 		t.Errorf("tab over rec 3's first level ended on %q, want c", cursorAt(m))
 	}
 }
 
 // cursorAt names the cursor row: a header by its message, a node by its key or
-// array index.
+// array index, any other row by its text.
 func cursorAt(m *Model) string {
 	r, _ := m.current()
 	switch {
@@ -249,19 +280,17 @@ func cursorAt(m *Model) string {
 	case r.node != nil:
 		return r.node.Key
 	}
-	return fmt.Sprint(r.kind)
+	return r.text
 }
 
 func TestFollowWithAnOpenLastRecordStaysOnItsHeader(t *testing.T) {
 	m := newModel(t, keyed(1, 2))
 	send(m, key("E"))
-	send(m, RecordMsg(vmservice.Item{Rec: keyed(2, 2)}, 0))
+	send(m, arrivals(keyed(2, 2))...)
 	if !m.follow || header(t, m) != "rec 2" {
 		t.Fatalf("following: cursor not on the newest header")
 	}
-	if s := screen(m); !strings.Contains(s, "k01") {
-		t.Errorf("following hides the newest record's body:\n%s", s)
-	}
+	checkShows(t, m, "k01")
 }
 
 func TestPageDownPastTallOpenRecordAdvancesFullPage(t *testing.T) {
@@ -269,9 +298,7 @@ func TestPageDownPastTallOpenRecordAdvancesFullPage(t *testing.T) {
 	m := sizedModel(t, 120, 20, recs...)
 	send(m, keys("g", "enter")...)
 	end := m.recordEnd(0)
-	for end-(m.offset+m.bodyHeight()-1) > 2 {
-		send(m, key("down"))
-	}
+	pressTo(m, key("down"), func() bool { return end-(m.offset+m.bodyHeight()-1) <= 2 })
 	before := m.offset
 	send(m, key("pgdown"))
 	if m.offset-before < m.bodyHeight()-2 {
@@ -280,21 +307,14 @@ func TestPageDownPastTallOpenRecordAdvancesFullPage(t *testing.T) {
 }
 
 func TestReturningToHeaderFromScrolledBodyBringsHeaderIntoView(t *testing.T) {
-	for _, k := range []string{"esc", "left", "up"} {
+	// The row each key is pressed on, with the body scrolled down one row.
+	for k, from := range map[string]string{"esc": "k07", "left": "k00", "up": "api_client:87 fetchUser"} {
 		t.Run(k, func(t *testing.T) {
 			m := sizedModel(t, 120, 10, keyed(1, 20), numbered("after %02d", 1, 5)[0])
-			send(m, keys("g", "right", "tab")...) // cursor on k00 (row 2)
-			for m.offset == 0 {
-				send(m, key("down"))
-			}
-			// Move back onto row 1 (caller) or k00 (row 2) while offset is 1.
-			for m.cursor > 1 && k == "up" {
-				send(m, key("up"))
-			}
-			if k == "left" {
-				for m.rows[m.cursor].node == nil || m.rows[m.cursor].node.Key != "k00" {
-					send(m, key("up"))
-				}
+			send(m, keys("g", "right", "tab")...)
+			pressTo(m, key("down"), func() bool { return m.offset != 0 }) // onto k07, the first row below the screen
+			if !pressTo(m, key("up"), func() bool { return cursorAt(m) == from }) || m.offset != 1 {
+				t.Fatalf("setup: cursor on %q at offset %d, want %q at 1", cursorAt(m), m.offset, from)
 			}
 			send(m, key(k))
 			if m.cursor != 0 || m.offset != 0 || !strings.Contains(screen(m), "❯") {
@@ -307,10 +327,7 @@ func TestReturningToHeaderFromScrolledBodyBringsHeaderIntoView(t *testing.T) {
 func TestFilteringKeepsAScrolledRecordBodyInPlace(t *testing.T) {
 	recs := append(numbered("filler %02d", 0, 10), keyed(99, 20))
 	m := sizedModel(t, 120, 8, recs...)
-	send(m, keys("g", "j", "j", "j", "j", "j", "j", "j", "j", "j", "j", "enter")...)
-	for range 12 {
-		send(m, key("j"))
-	}
+	send(m, slices.Concat(keys("g"), slices.Repeat(keys("j"), 10), keys("enter"), slices.Repeat(keys("j"), 12))...)
 	if header(t, m) != "rec 99" || m.cursor >= m.offset {
 		t.Fatalf("setup: cursor=%d offset=%d, want rec 99's header above the screen", m.cursor, m.offset)
 	}

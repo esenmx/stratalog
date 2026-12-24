@@ -35,7 +35,7 @@ func TestScalarLiterals(t *testing.T) {
 		"negative":                  {in: `-0.50`, want: `-0.50`},
 		"string":                    {in: `"Jane"`, want: `"Jane"`},
 		"string escapes kept JSON":  {in: `"a\"b\n<&>"`, want: `"a\"b\n<&>"`},
-		"unicode escape decoded":    {in: `"é"`, want: `"é"`},
+		"unicode escape decoded":    {in: `"\u00e9"`, want: `"é"`},
 		"true":                      {in: `true`, want: `true`},
 		"null":                      {in: `null`, want: `null`},
 	} {
@@ -174,10 +174,14 @@ func TestVitalPreview(t *testing.T) {
 			in:   `{"headers":{"x":"1"},"status":200,"body":{"id":42,"name":"Jane","extra":[1,2]},"duration_ms":12}`,
 			want: "status: 200 · id: 42 · name: Jane · 4 keys",
 		},
+		"keep key holding a container":    {in: `{"status":{"at":1},"type":[]}`, want: "status: {…} 1 key · type: [] · 2 keys"},
 		"three hits at most":              {in: `{"id":1,"name":"a","status":"ok","code":7}`, want: "id: 1 · name: a · status: ok · 4 keys"},
 		"value of 32 runes kept whole":    {in: `{"name":"` + e32 + `"}`, want: "name: " + e32 + " · 1 key"},
 		"multibyte value clipped by rune": {in: `{"name":"` + e32 + `ééé"}`, want: "name: " + e32 + "… · 1 key"},
 		"array counts its items":          {in: `[1,2,3]`, want: "3 items"},
+		"array of objects gives no hits":  {in: `[{"id":1}]`, want: "1 item"},
+		"empty object previews nothing":   {in: `{}`},
+		"empty array previews nothing":    {in: `[]`},
 		"long scalar clipped":             {in: `"abcdefghijklmnopqrstuvwxyz0123456789"`, want: `"abcdefghijklmnopqrstuvwxyz01234…`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -189,7 +193,7 @@ func TestVitalPreview(t *testing.T) {
 }
 
 func TestCopyTextOnContainerIsIndentedJSONInWireOrder(t *testing.T) {
-	root := mustParse(t, `{"z":1.0,"a":[1e3,{},{"k":null}],"s":"<&>\nx"}`)
+	root := mustParse(t, `{"z":1.0,"a":[1e3,{},{"k":null}],"s":"<&>\nlonger than any one-line preview"}`)
 	want := `{
   "z": 1.0,
   "a": [
@@ -199,7 +203,7 @@ func TestCopyTextOnContainerIsIndentedJSONInWireOrder(t *testing.T) {
       "k": null
     }
   ],
-  "s": "<&>\nx"
+  "s": "<&>\nlonger than any one-line preview"
 }`
 	if got := root.CopyText(); got != want {
 		t.Errorf("CopyText() =\n%s\nwant\n%s", got, want)

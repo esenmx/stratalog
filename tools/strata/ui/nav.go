@@ -86,8 +86,7 @@ func (m *Model) stepRecord(dir int) {
 	if dir < 0 {
 		m.follow = false
 		switch {
-		case m.lineOff > 0:
-			m.lineOff--
+		case m.scrollRow(-1): // the header's wrapped lines first
 		case m.offset == m.cursor+1 && m.tall(m.cursor):
 			m.offset, m.lineOff = m.cursor, m.maxLineOffAt(m.cursor) // the header's last screenful
 		case m.offset > m.cursor && m.tall(m.offset-1):
@@ -100,8 +99,7 @@ func (m *Model) stepRecord(dir int) {
 		return
 	}
 	end := m.recordEnd(m.cursor)
-	if m.lineOff < m.maxLineOff() {
-		m.lineOff++
+	if m.scrollRow(1) {
 		return
 	}
 	cut, overflow, tall := m.cutRow(end)
@@ -123,15 +121,9 @@ func (m *Model) stepRecord(dir int) {
 // taller than the body.
 func (m *Model) cutRow(end int) (cut int, overflow, tall bool) {
 	h := m.bodyHeight()
-	if !m.wrap || m.width <= 0 {
-		if end-m.offset+1 <= h {
-			return end, false, false
-		}
-		return m.offset + h, true, false
-	}
 	used := 0
 	for i := m.offset; i <= end; i++ {
-		n := len(m.wrappedLines(i))
+		n := m.lineCount(i)
 		if i == m.cursor {
 			n -= min(m.lineOff, n)
 		}
@@ -171,10 +163,7 @@ func (m *Model) landFromBelow() {
 // once the cursor or the viewport has travelled |delta| lines, or nothing
 // moves.
 func (m *Model) pageRecords(delta int) {
-	dir, budget := 1, delta
-	if delta < 0 {
-		dir, budget = -1, -delta
-	}
+	dir, budget := clamp(delta, -1, 1), abs(delta)
 	for spent := 0; spent < budget; {
 		before := m.nav
 		m.step(dir)
@@ -205,15 +194,12 @@ func (m *Model) pageRecords(delta int) {
 	}
 }
 
-// linesBetween is the wrapped line count of the rows from the lower of a
-// and b up to the higher, capped at limit.
+// linesBetween is the line count of the rows from the lower of a and b up to
+// the higher, capped at limit.
 func (m *Model) linesBetween(a, b, limit int) int {
-	if !m.wrap || m.width <= 0 {
-		return min(abs(b-a), limit)
-	}
 	n := 0
 	for i := min(a, b); i < max(a, b) && n < limit; i++ {
-		n += len(m.wrappedLines(i))
+		n += m.lineCount(i)
 	}
 	return n
 }
@@ -222,10 +208,7 @@ func abs(v int) int { return max(v, -v) }
 
 // maxLineOffAt is the last valid lineOff for row i.
 func (m *Model) maxLineOffAt(i int) int {
-	if !m.wrap {
-		return 0
-	}
-	return max(len(m.wrappedLines(i))-m.bodyHeight(), 0)
+	return max(m.lineCount(i)-m.bodyHeight(), 0)
 }
 
 // deepen opens the cursor record one level: the record itself when closed,
@@ -332,12 +315,12 @@ func (m *Model) within(j, i int) bool {
 }
 
 // descend moves the cursor from an open row into what it holds: the first
-// expandable row beneath it, else its first row. It reports whether it moved.
-func (m *Model) descend() bool {
+// expandable row beneath it, else its first row.
+func (m *Model) descend() {
 	m.flush()
 	i := m.cursor
 	if i+1 >= len(m.rows) || !m.within(i+1, i) {
-		return false
+		return
 	}
 	to := i + 1
 	for j := i + 1; j < len(m.rows) && m.within(j, i); j++ {
@@ -347,7 +330,6 @@ func (m *Model) descend() bool {
 		}
 	}
 	m.land(to)
-	return true
 }
 
 // exitRecord returns the cursor from a body row to its record's header.

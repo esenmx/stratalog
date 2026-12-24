@@ -31,20 +31,17 @@ func (e runEnv) runTUI(parentCtx context.Context, cfg cliConfig) error {
 		Replay: isReplay,
 	})
 
-	// No WithInput: when stdin is piped, bubbletea reads keys from the
-	// controlling TTY instead, which leaves stdin free for "-" replay.
-	p := tea.NewProgram(model, tea.WithContext(ctx))
+	// No WithInput outside tests: when stdin is piped, bubbletea reads keys from
+	// the controlling TTY instead, which leaves stdin free for "-" replay.
+	p := tea.NewProgram(model, append([]tea.ProgramOption{tea.WithContext(ctx)}, e.teaOpts...)...)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		switch {
-		case initErr == nil && initial.Kind == vmservice.TargetStdin:
+		if initErr == nil && initial.Kind == vmservice.TargetStdin {
 			replayIntoTUI(ctx, e.stdin, cfg.target, p.Send)
-		case initErr == nil && initial.Kind == vmservice.TargetJSONL:
-			replayFileIntoTUI(ctx, initial.Value, p.Send)
-		default:
-			connectLoop(ctx, cfg.target, cfg.explicit, e.poll, p.Send)
+			return
 		}
+		connectLoop(ctx, cfg.target, cfg.explicit, e.poll, p.Send)
 	}()
 
 	_, err := p.Run()

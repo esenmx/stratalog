@@ -37,7 +37,6 @@ type IsolateInfo struct {
 // VMInfo summarizes the connected Dart VM and its isolates.
 type VMInfo struct {
 	StartTime int64
-	PID       int64
 	Isolates  []IsolateInfo
 
 	skipped []error // isolates left out of Isolates because getIsolate failed
@@ -75,9 +74,8 @@ type response struct {
 }
 
 type rpcError struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 
 func (e *rpcError) Error() string {
@@ -160,13 +158,8 @@ func (c *Client) Err() error {
 	return c.err
 }
 
-// Call sends one JSON-RPC request and waits for its result.
-func (c *Client) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	raw, _, err := c.call(ctx, method, params)
-	return raw, err
-}
-
-// call is [Client.Call] plus the reply's [response.liveBefore].
+// call sends one JSON-RPC request and waits for its result and the reply's
+// [response.liveBefore].
 func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, int64, error) {
 	id := strconv.FormatInt(c.nextID.Add(1), 10)
 	ch := make(chan response, 1)
@@ -195,31 +188,28 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 	if err := c.conn.Write(ctx, websocket.MessageText, req); err != nil {
 		return nil, 0, fmt.Errorf("vmservice: %s: %w", method, err)
 	}
+	var resp response
 	select {
-	case resp := <-ch:
-		if resp.Error != nil {
-			return nil, 0, fmt.Errorf("%s: %w", method, resp.Error)
-		}
-		return resp.Result, resp.liveBefore, nil
+	case resp = <-ch:
 	case <-c.done:
 		// The reply may have landed just before the drop.
 		select {
-		case resp := <-ch:
-			if resp.Error != nil {
-				return nil, 0, fmt.Errorf("%s: %w", method, resp.Error)
-			}
-			return resp.Result, resp.liveBefore, nil
+		case resp = <-ch:
 		default:
 			return nil, 0, c.Err()
 		}
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
 	}
+	if resp.Error != nil {
+		return nil, 0, fmt.Errorf("%s: %w", method, resp.Error)
+	}
+	return resp.Result, resp.liveBefore, nil
 }
 
 // Listen subscribes to the stratalog stream.
 func (c *Client) Listen(ctx context.Context) error {
-	_, err := c.Call(ctx, "streamListen", map[string]string{"streamId": StreamID})
+	_, _, err := c.call(ctx, "streamListen", map[string]string{"streamId": StreamID})
 	return err
 }
 
@@ -227,13 +217,12 @@ func (c *Client) Listen(ctx context.Context) error {
 // whose getIsolate answers an RPC error is left out of [VMInfo.Isolates];
 // a dropped connection or ended ctx fails the whole call.
 func (c *Client) InspectVM(ctx context.Context) (VMInfo, error) {
-	raw, err := c.Call(ctx, "getVM", nil)
+	raw, _, err := c.call(ctx, "getVM", nil)
 	if err != nil {
 		return VMInfo{}, err
 	}
 	var vm struct {
 		StartTime int64 `json:"startTime"`
-		PID       int64 `json:"pid"`
 		Isolates  []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -242,11 +231,11 @@ func (c *Client) InspectVM(ctx context.Context) (VMInfo, error) {
 	if err := json.Unmarshal(raw, &vm); err != nil {
 		return VMInfo{}, fmt.Errorf("getVM: %w", err)
 	}
-	out := VMInfo{StartTime: vm.StartTime, PID: vm.PID}
+	out := VMInfo{StartTime: vm.StartTime}
 	for _, iso := range vm.Isolates {
 		// An isolate that exited since getVM answers a Sentinel result, not an
 		// error, and lands below without the history extension.
-		rawIso, err := c.Call(ctx, "getIsolate", map[string]string{"isolateId": iso.ID})
+		rawIso, _, err := c.call(ctx, "getIsolate", map[string]string{"isolateId": iso.ID})
 		var rpcErr *rpcError
 		switch {
 		case errors.As(err, &rpcErr):
@@ -272,14 +261,8 @@ func (c *Client) InspectVM(ctx context.Context) (VMInfo, error) {
 	return out, nil
 }
 
-// History fetches the isolate's buffered records, oldest first.
-func (c *Client) History(ctx context.Context, isolateID, isolateName string) ([]record.Record, error) {
-	recs, _, err := c.history(ctx, isolateID, isolateName)
-	return recs, err
-}
-
-// history is [Client.History] plus how many [Client.Records] records preceded
-// the reply on the wire.
+// history fetches the isolate's buffered records, oldest first, and how many
+// [Client.Records] records preceded the reply on the wire.
 func (c *Client) history(ctx context.Context, isolateID, isolateName string) ([]record.Record, int64, error) {
 	raw, liveBefore, err := c.call(ctx, HistoryExtension, map[string]string{"isolateId": isolateID})
 	if err != nil {

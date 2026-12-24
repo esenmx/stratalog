@@ -170,45 +170,35 @@ func Snapshot(ctx context.Context, c *Client) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(vm.skipped) == 0 && !slices.ContainsFunc(vm.Isolates, func(iso IsolateInfo) bool { return iso.HasHistory }) {
+	withHist := lo.Filter(vm.Isolates, func(iso IsolateInfo, _ int) bool { return iso.HasHistory })
+	if len(vm.skipped) == 0 && len(withHist) == 0 {
 		return nil, ErrNoHistory
 	}
 	d := NewDedup()
 	d.ObserveVM(vm)
 
-	withHist := lo.Filter(vm.Isolates, func(iso IsolateInfo, _ int) bool { return iso.HasHistory })
-	type batch struct {
-		recs []record.Record
-		err  error
-	}
-	batches := make([]batch, len(withHist))
+	hists := make([][]record.Record, len(withHist))
+	errs := make([]error, len(withHist))
 	var wg sync.WaitGroup
 	for i, iso := range withHist {
 		wg.Go(func() {
 			fctx, cancel := context.WithTimeout(ctx, historyTimeout)
 			defer cancel()
-			batches[i].recs, batches[i].err = c.History(fctx, iso.ID, iso.Name)
+			var err error
+			if hists[i], _, err = c.history(fctx, iso.ID, iso.Name); err != nil {
+				errs[i] = fmt.Errorf("isolate %s (%s) history: %w", iso.Name, iso.ID, err)
+			}
 		})
 	}
 	wg.Wait()
 
-	byIso := map[string][]record.Record{}
-	errs := slices.Clone(vm.skipped)
-	for i, iso := range withHist {
-		if b := batches[i]; b.err != nil {
-			errs = append(errs, fmt.Errorf("isolate %s (%s) history: %w", iso.Name, iso.ID, b.err))
-		} else {
-			byIso[iso.ID] = b.recs
-		}
-	}
-	merged := mergeIsolateSlices(lo.Map(withHist, func(iso IsolateInfo, _ int) string { return iso.ID }), byIso)
-	out := make([]Item, 0, len(merged))
-	for _, r := range merged {
+	var out []Item
+	for _, r := range mergeIsolateSlices(hists) {
 		if keep, restarted := d.Observe(r); keep {
 			out = append(out, Item{Rec: r, Restarted: restarted})
 		}
 	}
-	return out, errors.Join(errs...)
+	return out, errors.Join(slices.Concat(vm.skipped, errs)...)
 }
 
 type histResult struct {
@@ -247,33 +237,24 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 	}
 	d.ObserveVM(vm)
 
-	isoNames := map[string]string{}
-	for _, iso := range vm.Isolates {
-		if iso.Name != "" {
-			isoNames[iso.ID] = iso.Name
-		}
-	}
-
 	results := make(chan histResult)
 	stop := make(chan struct{})
 	defer close(stop)
 
 	fetched := map[string]bool{}
 	pendingIso := map[string]bool{}
-	inflight := 0
 	initInflight := 0
 	var initOrder []string
 
 	fetch := func(isoID, isoName string, initial bool) {
 		fetched[isoID] = true
 		pendingIso[isoID] = true
-		inflight++
 		if initial {
 			initInflight++
 			initOrder = append(initOrder, isoID)
 		}
+		fctx, cancel := context.WithTimeout(ctx, historyTimeout)
 		go func() {
-			fctx, cancel := context.WithTimeout(ctx, historyTimeout)
 			defer cancel()
 			recs, liveBefore, _ := c.history(fctx, isoID, isoName)
 			select {
@@ -284,7 +265,7 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 	}
 
 	for _, iso := range vm.Isolates {
-		if iso.HasHistory {
+		if iso.HasHistory && !fetched[iso.ID] {
 			fetch(iso.ID, iso.Name, true)
 		}
 	}
@@ -294,9 +275,9 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 
 	stamp := func(r record.Record) record.Record {
 		if r.IsolateName == "" {
-			r.IsolateName = isoNames[r.IsolateID]
-		} else if isoNames[r.IsolateID] == "" {
-			isoNames[r.IsolateID] = r.IsolateName
+			r.IsolateName = d.names[r.IsolateID]
+		} else if d.names[r.IsolateID] == "" {
+			d.names[r.IsolateID] = r.IsolateName
 		}
 		return r
 	}
@@ -316,30 +297,19 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		return slices.Concat(before, hist, after)
 	}
 
-	flushIsolate := func(isoID string, hist []record.Record) {
-		for _, r := range combine(isoID, hist) {
-			emitRecord(r)
-		}
-	}
-
 	flushInitial := func() {
 		// Combine each initial isolate's (before + hist + after) stream in
 		// exact per-isolate sequence order, then k-way merge chronologically.
 		// Every held isolate is in initOrder unless its own history is still
-		// pending; those stay held for flushIsolate.
-		streams := map[string][]record.Record{}
-		order := initOrder
-		for _, isoID := range order {
-			streams[isoID] = combine(isoID, initHist[isoID])
-		}
+		// pending; those stay held until it applies.
+		streams := lo.Map(initOrder, func(isoID string, _ int) []record.Record { return combine(isoID, initHist[isoID]) })
 		clear(initHist)
-		for _, r := range mergeIsolateSlices(order, streams) {
+		for _, r := range mergeIsolateSlices(streams) {
 			emitRecord(r)
 		}
 	}
 
 	apply := func(res histResult) {
-		inflight--
 		delete(pendingIso, res.isoID)
 		if res.initial {
 			initInflight--
@@ -352,7 +322,9 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 			initOrder = append(initOrder, res.isoID)
 			initHist[res.isoID] = res.recs
 		} else {
-			flushIsolate(res.isoID, res.recs)
+			for _, r := range combine(res.isoID, res.recs) {
+				emitRecord(r)
+			}
 		}
 	}
 
@@ -372,13 +344,7 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		})
 	}
 	for {
-		if records == nil && inflight == 0 {
-			if len(initHist) > 0 {
-				flushInitial()
-			}
-			for isoID := range heldByIso {
-				flushIsolate(isoID, nil)
-			}
+		if records == nil && len(pendingIso) == 0 {
 			return fmt.Errorf("%w: %w", ErrDisconnected, c.Err())
 		}
 		select {
@@ -435,33 +401,19 @@ func splitHeld(held, hist []record.Record) (before, after []record.Record) {
 
 // mergeIsolateSlices performs a chronological k-way merge across per-isolate
 // slices, preserving every isolate's internal sequence order even when
-// timestamps collide or step backwards.
-func mergeIsolateSlices(order []string, byIso map[string][]record.Record) []record.Record {
-	total := 0
-	for _, id := range order {
-		total += len(byIso[id])
-	}
-	if total == 0 {
-		return nil
-	}
-	heads := make([]int, len(order))
+// timestamps collide or step backwards. It consumes streams.
+func mergeIsolateSlices(streams [][]record.Record) []record.Record {
+	total := lo.SumBy(streams, func(s []record.Record) int { return len(s) })
 	out := make([]record.Record, 0, total)
-	for len(out) < total {
+	for range total {
 		best := -1
-		var bestTime time.Time
-		for i, id := range order {
-			s := byIso[id]
-			if heads[i] >= len(s) {
-				continue
-			}
-			t := s[heads[i]].Time
-			if best < 0 || t.Before(bestTime) {
+		for i, s := range streams {
+			if len(s) > 0 && (best < 0 || s[0].Time.Before(streams[best][0].Time)) {
 				best = i
-				bestTime = t
 			}
 		}
-		out = append(out, byIso[order[best]][heads[best]])
-		heads[best]++
+		out = append(out, streams[best][0])
+		streams[best] = streams[best][1:]
 	}
 	return out
 }

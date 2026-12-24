@@ -177,7 +177,8 @@ func (n *Node) Foldable() bool {
 }
 
 // Summary is n's value as one closed line: `{…} N keys`, `[…] N items`,
-// `{}`/`[]` when empty, or a scalar's literal.
+// `{}`/`[]` when empty, or a scalar's literal. PrettyJSON writes a childless
+// node's Summary as is, so it must stay complete JSON.
 func (n *Node) Summary() string {
 	if n.Kind == Scalar {
 		return n.Literal
@@ -206,19 +207,11 @@ func (n *Node) PrettyJSON() string {
 }
 
 func (n *Node) writeJSON(b *strings.Builder, depth int) {
-	switch {
-	case n.IsString:
-		b.WriteString(quote(n.Raw))
-		return
-	case n.Kind == Scalar:
-		b.WriteString(n.Literal)
+	if len(n.Children) == 0 { // a scalar, {} or []
+		b.WriteString(n.Summary())
 		return
 	}
 	c := containers[n.Kind]
-	if len(n.Children) == 0 {
-		b.WriteString(c.open + c.close)
-		return
-	}
 	b.WriteString(c.open + "\n")
 	indent := strings.Repeat("  ", depth+1)
 	for i, child := range n.Children {
@@ -238,11 +231,8 @@ func (n *Node) writeJSON(b *strings.Builder, depth int) {
 // CopyText returns the clipboard payload for n: unquoted raw text for string
 // scalars, the literal for other scalars, and indented JSON for containers.
 func (n *Node) CopyText() string {
-	if n.Kind == Scalar {
-		if n.IsString {
-			return n.Raw
-		}
-		return n.Literal
+	if n.IsString {
+		return n.Raw
 	}
 	return n.PrettyJSON()
 }
@@ -251,50 +241,40 @@ func (n *Node) CopyText() string {
 // keepKeys hits (top-level or one object level down) followed by the
 // top-level field/item count.
 func (n *Node) VitalPreview() string {
-	switch n.Kind {
-	case Object:
-		if len(n.Children) == 0 {
-			return ""
-		}
-		const maxHits = 3
-		const maxChars = 32
-		var parts []string
-		addHit := func(c *Node) {
-			if len(parts) >= maxHits || !slices.Contains(defaultKeepKeys, c.RawKey) {
-				return
-			}
-			var val string
-			switch {
-			case c.Kind != Scalar:
-				val = c.Summary()
-			case c.IsString:
-				val = clipRunes(termsafe.Inline(c.Raw), maxChars)
-			default:
-				val = clipRunes(c.Literal, maxChars)
-			}
-			parts = append(parts, c.Key+": "+val)
-		}
-		for _, c := range n.Children {
-			addHit(c)
-			if c.Kind == Object {
-				for _, gc := range c.Children {
-					addHit(gc)
-				}
-			}
-			if len(parts) >= maxHits {
-				break
-			}
-		}
-		parts = append(parts, containers[Object].count(len(n.Children)))
-		return strings.Join(parts, " · ")
-	case Array:
-		if len(n.Children) == 0 {
-			return ""
-		}
-		return containers[Array].count(len(n.Children))
-	default:
-		return clipRunes(n.Literal, 32)
+	const maxHits, maxChars = 3, 32
+	switch {
+	case n.Kind == Scalar:
+		return clipRunes(n.Literal, maxChars)
+	case len(n.Children) == 0:
+		return ""
 	}
+	count := containers[n.Kind].count(len(n.Children))
+	if n.Kind == Array {
+		return count
+	}
+	var parts []string
+	addHit := func(c *Node) {
+		if len(parts) >= maxHits || !slices.Contains(defaultKeepKeys, c.RawKey) {
+			return
+		}
+		val := c.Summary()
+		if c.IsString {
+			val = termsafe.Inline(c.Raw)
+		}
+		parts = append(parts, c.Key+": "+clipRunes(val, maxChars))
+	}
+	for _, c := range n.Children {
+		addHit(c)
+		if c.Kind == Object {
+			for _, gc := range c.Children {
+				addHit(gc)
+			}
+		}
+		if len(parts) >= maxHits {
+			break
+		}
+	}
+	return strings.Join(append(parts, count), " · ")
 }
 
 func clipRunes(s string, limit int) string {

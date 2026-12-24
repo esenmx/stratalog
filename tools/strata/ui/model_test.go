@@ -33,6 +33,13 @@ func appBoot() record.Record {
 	}
 }
 
+// boot is an [appBoot] record with message msg.
+func boot(msg string) record.Record {
+	r := appBoot()
+	r.Message = msg
+	return r
+}
+
 func network() record.Record {
 	return record.Record{
 		V: 1, Seq: 2, Time: at, Level: "info", Severity: 200, Layer: "Network",
@@ -63,9 +70,7 @@ func sizedModel(t *testing.T, w, h int, recs ...record.Record) *Model {
 	t.Helper()
 	m := NewWithOptions(Options{Target: "./.flutter.vmservice"})
 	send(m, tea.WindowSizeMsg{Width: w, Height: h})
-	for _, r := range recs {
-		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
-	}
+	send(m, arrivals(recs...)...)
 	return m
 }
 
@@ -82,9 +87,8 @@ func networks(n int) []record.Record {
 // fmt.Sprintf(format, from+i).
 func numbered(format string, from, n int) []record.Record {
 	return lo.Times(n, func(i int) record.Record {
-		r := appBoot()
+		r := boot(fmt.Sprintf(format, from+i))
 		r.Seq = int64(from + i + 1)
-		r.Message = fmt.Sprintf(format, from+i)
 		return r
 	})
 }
@@ -131,9 +135,7 @@ func key(name string) tea.KeyPressMsg {
 func stepInside(t *testing.T, m *Model) {
 	t.Helper()
 	send(m, key("right"))
-	for !m.onHeader() && m.rows[m.cursor-1].kind != rowHeader {
-		send(m, key("up"))
-	}
+	pressTo(m, key("up"), func() bool { return m.onHeader() || m.rows[m.cursor-1].kind == rowHeader })
 	if m.onHeader() {
 		t.Fatal("→ did not step inside the record")
 	}
@@ -147,59 +149,34 @@ func typed(s string) []tea.Msg {
 	return lo.Map([]rune(s), func(r rune, _ int) tea.Msg { return key(string(r)) })
 }
 
+// arrivals is one message per record, as the app sends them.
+func arrivals(recs ...record.Record) []tea.Msg {
+	return lo.Map(recs, func(r record.Record, _ int) tea.Msg { return RecordMsg(vmservice.Item{Rec: r}, 0) })
+}
+
 func filterBy(q string) []tea.Msg { return slices.Concat(keys("/"), typed(q), keys("enter")) }
 
 func screen(m *Model) string { return ansi.Strip(m.View().Content) }
 
 func TestBareCallerRecordShowsNoFakeDisclosureTriangle(t *testing.T) {
 	m := newModel(t, appBoot(), network())
-	s := screen(m)
 	// appBoot has File/Line/Method as every real record does, without Data/Error/Stack:
 	// it must NOT render a fake ▸ triangle, while network() with Data MUST render ▸ and its vital preview.
-	if strings.Contains(s, "▸  App ") {
-		t.Errorf("bare one-line record with caller info rendered fake ▸:\n%s", s)
-	}
-	if !strings.Contains(s, "▸  Network ") || !strings.Contains(s, "status: 200") {
-		t.Errorf("Network record missing ▸ or vital preview:\n%s", s)
-	}
+	checkHides(t, m, "▸  App ")
+	checkShows(t, m, "▸  Network ", "status: 200")
 }
 
 func TestRightOpensRecordOneLevelPerPress(t *testing.T) {
 	m := newModel(t, appBoot(), network())
-	if strings.Contains(screen(m), "body:") {
-		t.Fatal(`"body:" shown before opening`)
-	}
+	checkHides(t, m, "body:")
 
 	send(m, key("right"))
-
-	s := screen(m)
-	if !strings.Contains(s, "body: {…} 3 keys") {
-		t.Errorf("opened record lacks a closed body row:\n%s", s)
-	}
-	if strings.Contains(s, `"Jane"`) {
-		t.Errorf("nested body opened too:\n%s", s)
-	}
+	checkShows(t, m, "▾  Network ", "▸ body: {…} 3 keys")
+	checkHides(t, m, `"Jane"`)
 
 	send(m, key("right")) // next level: body opens
-	s = screen(m)
-	if !strings.Contains(s, `name: "Jane"`) {
-		t.Errorf("opening body did not show its keys:\n%s", s)
-	}
-	if strings.Contains(s, "{…}") || strings.Contains(s, "3 keys") {
-		t.Errorf("open body still shows its closed summary:\n%s", s)
-	}
-}
-
-func TestDisclosureGlyphsTrackOpenState(t *testing.T) {
-	m := newModel(t, network())
-	send(m, key("right"))
-	if s := screen(m); !strings.Contains(s, "▾  Network ") || !strings.Contains(s, "▸ body: {…} 3 keys") {
-		t.Errorf("open record wants ▾ header and ▸ closed body:\n%s", s)
-	}
-	send(m, key("right"))
-	if s := screen(m); !strings.Contains(s, "▾ body:") || strings.Contains(s, "▸ name:") || strings.Contains(s, "▾ name:") {
-		t.Errorf("open body wants ▾ and no glyph on its scalar keys:\n%s", s)
-	}
+	checkShows(t, m, "▾ body:", `name: "Jane"`)
+	checkHides(t, m, "{…}", "3 keys", "▸ name:", "▾ name:")
 }
 
 func TestOpenRowsDropTheirClosedSummary(t *testing.T) {
@@ -208,17 +185,8 @@ func TestOpenRowsDropTheirClosedSummary(t *testing.T) {
 	r.Stack = "#0 main (a.dart:1)\n#1 run (b.dart:2)"
 	m := newModel(t, r)
 	send(m, key("E"))
-	s := screen(m)
-	for _, gone := range []string{"[…]", "2 items", "(2 lines)"} {
-		if strings.Contains(s, gone) {
-			t.Errorf("fully open record still shows %q:\n%s", gone, s)
-		}
-	}
-	for _, want := range []string{"tags:", `"a"`, "sql:", "FROM users", "Stack Trace:", "run (b.dart:2)"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("fully open record lacks %q:\n%s", want, s)
-		}
-	}
+	checkHides(t, m, "[…]", "2 items", "(2 lines)")
+	checkShows(t, m, "tags:", `"a"`, "sql:", "FROM users", "Stack Trace:", "run (b.dart:2)")
 }
 
 func TestWrapAndYankUnelidedValues(t *testing.T) {
@@ -228,14 +196,10 @@ func TestWrapAndYankUnelidedValues(t *testing.T) {
 	m := sizedModel(t, 60, 20, r)
 	send(m, key("enter"))
 
-	if strings.Contains(screen(m), "cursor=abcdef1234567890") {
-		t.Fatal("expected long URL to truncate before wrap toggle")
-	}
+	checkHides(t, m, "cursor=abcdef1234567890")
 
 	send(m, key("w"))
-	if s := screen(m); !strings.Contains(strings.ReplaceAll(s, "\n", ""), "cursor=abcdef1234567890") {
-		t.Errorf("wrap toggle did not reveal full URL:\n%s", s)
-	}
+	checkShows(t, m, "cursor=abcdef1234567890")
 
 	// Move cursor onto url node (header -> caller -> url) and yank with y.
 	send(m, keys("g", "down", "down")...)
@@ -243,9 +207,7 @@ func TestWrapAndYankUnelidedValues(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("y on scalar node returned nil Cmd, want SetClipboard")
 	}
-	if s := screen(m); !strings.Contains(s, "copied") {
-		t.Errorf("status bar missing copied notice:\n%s", s)
-	}
+	checkShows(t, m, "copied")
 }
 
 func TestYankCopiesTheFocusedRowsText(t *testing.T) {
@@ -281,17 +243,10 @@ func TestYankCopiesTheFocusedRowsText(t *testing.T) {
 			default:
 				stepInside(t, m)
 			}
-			at := func() bool {
+			if !pressTo(m, key("down"), func() bool {
 				cur := m.rows[m.cursor]
 				return cur.kind == tc.kind && (tc.node == "" || cur.node.Key == tc.node)
-			}
-			for range len(m.rows) {
-				if at() {
-					break
-				}
-				send(m, key("down"))
-			}
-			if !at() {
+			}) {
 				t.Fatalf("no %v row %q", tc.kind, tc.node)
 			}
 			got := clip(send(m, key(tc.key)))
@@ -309,51 +264,42 @@ func TestYankCopiesTheFocusedRowsText(t *testing.T) {
 
 func TestOptionsSeedFiltersAndReplayMode(t *testing.T) {
 	for name, tc := range map[string]struct {
-		opts         Options
-		msgs         []tea.Msg
-		rows         int
-		follow       bool
-		shows, hides []string
+		opts   Options
+		msgs   []tea.Msg
+		rows   int
+		follow bool
+		status string // the whole status line
+		shows  string
 	}{
-		"layer names match any case":    {opts: Options{Layers: map[string]bool{"Network": true, "State": false}}, rows: 1, follow: true, shows: []string{"layers:network"}},
-		"query is trimmed, any case":    {opts: Options{Query: " JANE "}, rows: 1, follow: true, shows: []string{"/jane"}},
-		"level clamps to the last":      {opts: Options{Level: 99}, rows: 0, follow: true, shows: []string{"≥wtf"}},
-		"replay starts unfollowed":      {opts: Options{Replay: true}, rows: 3, shows: []string{"replay: cap.jsonl"}, hides: []string{"following"}},
-		"clear keeps replay unfollowed": {opts: Options{Replay: true}, msgs: keys("c"), shows: []string{"no records in cap.jsonl"}},
-		"connected, cleared":            {msgs: []tea.Msg{ConnMsg(Connected, "ws://a/ws", 0), key("c")}, follow: true, shows: []string{"connected, no records yet"}},
+		"layer names match any case":    {opts: Options{Layers: map[string]bool{"Network": true, "State": false}}, rows: 1, follow: true, status: "waiting for cap.jsonl · 3 records · ≥trace · layers:network · following · api_client:87 fetchUser · ? help"},
+		"query is trimmed, any case":    {opts: Options{Query: " JANE "}, rows: 1, follow: true, status: "waiting for cap.jsonl · 3 records · ≥trace · /jane · following · api_client:87 fetchUser · ? help"},
+		"level clamps to the last":      {opts: Options{Level: 99}, rows: 0, follow: true, status: "waiting for cap.jsonl · 3 records · ≥wtf · following · ? help"},
+		"replay starts unfollowed":      {opts: Options{Replay: true}, rows: 3, status: "replay: cap.jsonl · 3 records · ≥trace · strata_demo:13 main · ? help"},
+		"replay never says following":   {opts: Options{Replay: true}, msgs: keys("G"), rows: 3, follow: true, status: "replay: cap.jsonl · 3 records · ≥trace · cart_notifier:21 · ? help"},
+		"clear keeps replay unfollowed": {opts: Options{Replay: true}, msgs: keys("c"), status: "replay: cap.jsonl · 0 records · ≥trace · ? help", shows: "no records in cap.jsonl"},
+		"connected, cleared":            {msgs: []tea.Msg{ConnMsg(Connected, "ws://a/ws", 0), key("c")}, follow: true, status: "connected · 0 records · ≥trace · following · ? help", shows: "connected, no records yet"},
+		"every filter and mode":         {opts: Options{Layers: map[string]bool{"app": true}, Query: "demo", Level: 2}, msgs: []tea.Msg{ConnMsg(Connected, "", 2), key("w"), key("E"), key("v")}, rows: 1, status: "1 selected · connected · 3 records · malformed 2 · ≥info · layers:app · /demo · wrap · expanded · strata_demo:13 main · ? help"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.opts.Target = "cap.jsonl"
 			m := NewWithOptions(tc.opts)
-			send(m, tea.WindowSizeMsg{Width: 120, Height: 20})
-			for _, r := range []record.Record{appBoot(), network(), stateTrace()} {
-				send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
-			}
+			send(m, tea.WindowSizeMsg{Width: 160, Height: 20})
+			send(m, arrivals(appBoot(), network(), stateTrace())...)
 			send(m, tc.msgs...)
 			if len(m.rows) != tc.rows || m.follow != tc.follow {
 				t.Errorf("rows = %d, follow = %v; want %d, %v", len(m.rows), m.follow, tc.rows, tc.follow)
 			}
-			s := screen(m)
-			for _, want := range tc.shows {
-				if !strings.Contains(s, want) {
-					t.Errorf("screen lacks %q:\n%s", want, s)
-				}
+			lines := strings.Split(screen(m), "\n")
+			if got := strings.TrimSpace(lines[len(lines)-1]); got != tc.status {
+				t.Errorf("status line\n%q, want\n%q", got, tc.status)
 			}
-			for _, hide := range tc.hides {
-				if strings.Contains(s, hide) {
-					t.Errorf("screen shows %q:\n%s", hide, s)
-				}
-			}
+			checkShows(t, m, tc.shows)
 		})
 	}
 }
 
 func TestFilterEscAnchorsCursorOnSelectedRecord(t *testing.T) {
-	r1 := appBoot()
-	r1.Message = "boot 1"
-	r2 := network()
-	r3 := stateTrace()
-	m := newModel(t, r1, r2, r3)
+	m := newModel(t, boot("boot 1"), network(), stateTrace())
 
 	send(m, filterBy("Jane")...)
 
@@ -374,17 +320,11 @@ func TestFilterEscAnchorsCursorOnSelectedRecord(t *testing.T) {
 
 func TestFilterOrphanedDividersHiddenWhenZeroRecordsMatch(t *testing.T) {
 	m := newModel(t, appBoot())
-	r := appBoot()
-	r.Seq = 1
-	r.Message = "after restart"
-	send(m, RecordMsg(vmservice.Item{Rec: r, Restarted: true}, 0))
+	send(m, RecordMsg(vmservice.Item{Rec: boot("after restart"), Restarted: true}, 0))
 
 	send(m, filterBy("nonexistent")...)
-
-	s := screen(m)
-	if strings.Contains(s, restartedLabel) || !strings.Contains(s, "no records match") {
-		t.Errorf("zero-match filter showed orphaned divider instead of 'no records match':\n%s", s)
-	}
+	checkHides(t, m, restartedLabel)
+	checkShows(t, m, "no records match")
 }
 
 func TestLayerFilterTogglesLayers(t *testing.T) {
@@ -392,18 +332,13 @@ func TestLayerFilterTogglesLayers(t *testing.T) {
 
 	// Open layer bar with 'f', toggle index 2 ("Network": App=1, Network=2, State=3), close.
 	send(m, keys("f", "2", "enter")...)
-	s := screen(m)
-	if !strings.Contains(s, "GET https://api.example.com/users/42") {
-		t.Errorf("Network hidden when selected:\n%s", s)
-	}
-	if strings.Contains(s, "demo boot") || strings.Contains(s, "demo state") {
-		t.Errorf("unselected layers still visible:\n%s", s)
-	}
+	checkShows(t, m, "GET https://api.example.com/users/42")
+	checkHides(t, m, "demo boot", "demo state")
 
-	// 'F' clears layer filter.
+	// 'F' clears layer filter and stops following, so the cursor stays on Network.
 	send(m, key("F"))
-	if len(m.rows) != 3 {
-		t.Errorf("rows after F = %d, want 3", len(m.rows))
+	if len(m.rows) != 3 || m.cursor != 1 {
+		t.Errorf("after F: cursor %d of %d rows, want 1 of 3", m.cursor, len(m.rows))
 	}
 }
 
@@ -418,6 +353,7 @@ func TestLayerBarKeys(t *testing.T) {
 		"right wraps to the first":       {keys: []string{"3", "right", "space"}, cursor: 0, layers: []string{"app", "state"}, layering: true},
 		"a clears every selection":       {keys: []string{"1", "2", "a"}, cursor: 1, layering: true},
 		"digit past the list is a no-op": {keys: []string{"9"}, layering: true},
+		"a second press removes a layer": {keys: []string{"2", "1", "2"}, cursor: 1, layers: []string{"app"}, layering: true},
 		"esc closes the bar":             {keys: []string{"esc"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -440,16 +376,14 @@ func TestHiddenCursorRecordMovesToTheNextLaterRecord(t *testing.T) {
 }
 
 func TestMatchJumpVisitsMatchingHeadersOnlyAndWraps(t *testing.T) {
-	hit1, hit2, miss := appBoot(), appBoot(), appBoot()
-	hit1.Message, hit1.Data = "hit one", json.RawMessage(`{"k":1}`)
-	hit2.Message, miss.Message = "hit two", "miss"
-	m := newModel(t, hit1, miss, hit2)
+	hit := boot("hit one")
+	hit.Data = json.RawMessage(`{"k":1}`)
+	m := newModel(t, hit, boot("miss"), boot("hit two"))
 	send(m, filterBy("hit")...)
 	send(m, keys("g", "enter")...) // hit one opens: its caller and k rows match too
 	for i, step := range [][2]string{{"n", "hit two"}, {"n", "hit one"}, {"N", "hit two"}, {"N", "hit one"}} {
-		send(m, key(step[0]))
-		if r, _ := m.current(); r.kind != rowHeader || r.entry.Rec.Message != step[1] {
-			t.Fatalf("step %d (%s): cursor on a %v row of %q, want the %q header", i, step[0], r.kind, r.entry.Rec.Message, step[1])
+		if send(m, key(step[0])); header(t, m) != step[1] {
+			t.Fatalf("step %d (%s): cursor on %q, want %q", i, step[0], header(t, m), step[1])
 		}
 	}
 	send(m, key("esc"))
@@ -501,14 +435,11 @@ func TestFollowTracksNewRecordsAndClearRestoresFollow(t *testing.T) {
 		t.Error("c did not restore follow")
 	}
 
-	send(m, RecordMsg(vmservice.Item{Rec: appBoot()}, 0))
-	send(m, RecordMsg(vmservice.Item{Rec: stateTrace()}, 0))
+	send(m, arrivals(appBoot(), stateTrace())...)
 	if last := len(m.rows) - 1; m.cursor != last {
 		t.Errorf("cursor = %d after a new record, want last row %d", m.cursor, last)
 	}
-	if s := screen(m); !strings.Contains(s, "❯ ▸  State ") {
-		t.Errorf("cursor not drawn on the new record:\n%s", s)
-	}
+	checkShows(t, m, "❯ ▸  State ")
 }
 
 func TestUpStopsFollowAndKeepsPosition(t *testing.T) {
@@ -516,7 +447,7 @@ func TestUpStopsFollowAndKeepsPosition(t *testing.T) {
 	send(m, key("up"))
 	pos := m.cursor
 
-	send(m, RecordMsg(vmservice.Item{Rec: stateTrace()}, 0))
+	send(m, arrivals(stateTrace())...)
 
 	if m.follow || m.cursor != pos {
 		t.Errorf("follow = %v, cursor = %d; want false, %d", m.follow, m.cursor, pos)
@@ -524,27 +455,22 @@ func TestUpStopsFollowAndKeepsPosition(t *testing.T) {
 }
 
 func TestLevelCycleCoversChirpLevelsIncludingCritical(t *testing.T) {
-	crit := appBoot()
-	crit.Level = "critical"
+	crit := boot("zone crash")
+	crit.Level, crit.Error = "critical", "boom\nsecond"
 	crit.Severity = 600
-	crit.Message = "zone crash"
-	errRec := appBoot()
+	errRec := boot("non-fatal err")
 	errRec.Level = "error"
 	errRec.Severity = 500
-	errRec.Message = "non-fatal err"
 
 	m := newModel(t, appBoot(), stateTrace(), errRec, crit)
 	send(m, key("L")) // ≥debug
-	if strings.Contains(screen(m), "demo state") || !strings.Contains(screen(m), "≥debug") {
-		t.Errorf("trace visible at ≥debug:\n%s", screen(m))
-	}
+	checkHides(t, m, "demo state")
+	checkShows(t, m, "≥debug")
 
 	// Cycle up to ≥critical (index 7: trace=0, debug=1, info=2, notice=3, success=4, warning=5, error=6, critical=7).
 	send(m, slices.Repeat(keys("L"), 6)...)
-	s := screen(m)
-	if !strings.Contains(s, "≥critical") || !strings.Contains(s, "zone crash") || strings.Contains(s, "non-fatal err") {
-		t.Errorf("≥critical did not isolate critical record:\n%s", s)
-	}
+	checkShows(t, m, "≥critical", `zone crash  ✗ boom \n second`)
+	checkHides(t, m, "non-fatal err")
 }
 
 func TestLeftClosesThenJumpsToParent(t *testing.T) {
@@ -559,9 +485,7 @@ func TestLeftClosesThenJumpsToParent(t *testing.T) {
 		t.Fatalf("left from id landed on %+v, want body", r)
 	}
 	send(m, key("left")) // closes body
-	if strings.Contains(screen(m), `"Jane"`) {
-		t.Error("left on open body did not close it")
-	}
+	checkHides(t, m, `"Jane"`)
 	send(m, keys("left", "left")...) // body → header, header closes
 	if r, _ := m.current(); r.kind != rowHeader || r.entry.Open {
 		t.Errorf("cursor on %+v, want the closed header", r)
@@ -569,40 +493,56 @@ func TestLeftClosesThenJumpsToParent(t *testing.T) {
 }
 
 func TestFoldKeysStepDepthFromHeaderAndRowsInside(t *testing.T) {
-	m := newModel(t, network())
+	rec := network()
+	rec.Message, rec.Stack = "header", "#0 main (a.dart:1)\n#1 run (b.dart:2)"
+	m := newModel(t, rec)
 	for i, step := range []struct {
-		key, at string // at: the cursor row's node key, or its kind
+		key, at string // at: the cursor row, as cursorAt names it
 		rows    int
 	}{
-		{"right", "header", 4}, // level 1: caller, status, body
-		{"right", "header", 7}, // level 2: id, name, tags
-		{"right", "header", 9}, // level 3: a, b
-		{"right", "body", 9},   // full depth: steps onto the first expandable row
-		{"right", "tags", 9},   // open body: onto its first expandable row
-		{"left", "tags", 7},    // inside, keys act on the row: closes tags
-		{"left", "body", 7},    // then its parent
-		{"esc", "header", 7},   // back to the header
-		{"left", "header", 4},  // closes the deepest level
-		{"left", "header", 1},  // then the record
-		{"enter", "header", 9}, // the whole record
-		{"space", "header", 1}, // and closed again
-		{"right", "header", 4}, // reopens collapsed, not where it left off
-		{"tab", "body", 4},     // next expandable row
-		{"up", "status", 4},    // inside, up walks rows
-		{"up", "caller", 4},
-		{"up", "header", 4},
-		{"tab", "body", 4},
-		{"enter", "body", 7},       // toggles the row
-		{"shift+tab", "header", 7}, // previous expandable row
+		{"right", "header", 5},  // level 1: caller, status, body, stack label
+		{"right", "header", 10}, // level 2: id, name, tags and both frames
+		{"right", "header", 12}, // level 3: a, b
+		{"right", "body", 12},   // full depth: steps onto the first expandable row
+		{"right", "tags", 12},   // open body: onto its first expandable row
+		{"left", "tags", 10},    // inside, keys act on the row: closes tags
+		{"right", "tags", 12},   // reopens it
+		{"left", "tags", 10},
+		{"left", "body", 10},    // then its parent
+		{"esc", "header", 10},   // back to the header
+		{"left", "header", 5},   // closes the deepest level
+		{"left", "header", 1},   // then the record
+		{"enter", "header", 12}, // the whole record
+		{"space", "header", 1},  // and closed again
+		{"right", "header", 5},  // reopens collapsed, not where it left off
+		{"tab", "body", 5},      // next expandable row
+		{"up", "status", 5},     // inside, up walks rows
+		{"up", "api_client:87 fetchUser", 5},
+		{"up", "header", 5},
+		{"tab", "body", 5},
+		{"enter", "body", 8}, // toggles the row
+		{"tab", "tags", 8},
+		{"enter", "tags", 10},
+		{"shift+tab", "body", 10}, // previous expandable row
+		{"shift+tab", "header", 10},
+		{"enter", "header", 12}, // all but the stack was open: opens it, too
+		{"tab", "body", 12},
+		{"tab", "tags", 12},
+		{"enter", "tags", 10},
+		{"esc", "header", 10},
+		{"enter", "header", 12}, // all but a nested node was open: opens it, too
 	} {
-		send(m, key(step.key))
-		r, _ := m.current()
-		at := map[rowKind]string{rowHeader: "header", rowCaller: "caller"}[r.kind]
-		if r.node != nil {
-			at = r.node.Key
+		if send(m, key(step.key)); cursorAt(m) != step.at || len(m.rows) != step.rows {
+			t.Fatalf("step %d (%s): cursor on %s with %d rows, want %s with %d", i, step.key, cursorAt(m), len(m.rows), step.at, step.rows)
 		}
-		if at != step.at || len(m.rows) != step.rows {
-			t.Fatalf("step %d (%s): cursor on %s with %d rows, want %s with %d", i, step.key, at, len(m.rows), step.at, step.rows)
+	}
+}
+
+func TestOpeningOrClosingFromAHeaderStopsFollowing(t *testing.T) {
+	for _, names := range [][]string{{"right"}, {"enter"}, {"right", "G", "left"}} {
+		m := newModel(t, network())
+		if send(m, keys(names...)...); m.follow {
+			t.Errorf("%v kept following", names)
 		}
 	}
 }
@@ -611,19 +551,15 @@ func TestToggleAllOpensEveryRecordAndLaterArrivals(t *testing.T) {
 	m := newModel(t, network(), appBoot(), stateTrace())
 
 	send(m, key("E"))
-	if s := screen(m); !strings.Contains(s, `1: "b"`) || !strings.Contains(s, "items") {
-		t.Errorf("E did not open every record:\n%s", s)
-	}
+	checkShows(t, m, `1: "b"`, "items")
 	if !strings.Contains(m.statusText(), "expanded") {
 		t.Errorf("status line %q lacks the expanded marker", m.statusText())
 	}
 
 	late := stateTrace()
 	late.Seq, late.Data = 4, json.RawMessage(`{"late":{"deep":true}}`)
-	send(m, RecordMsg(vmservice.Item{Rec: late}, 0))
-	if s := screen(m); !strings.Contains(s, "deep") {
-		t.Errorf("record arriving under E did not open fully:\n%s", s)
-	}
+	send(m, arrivals(late)...)
+	checkShows(t, m, "deep")
 
 	send(m, key("E"))
 	headers := lo.CountBy(m.rows, func(r row) bool { return r.kind == rowHeader })
@@ -634,19 +570,15 @@ func TestToggleAllOpensEveryRecordAndLaterArrivals(t *testing.T) {
 		t.Errorf("following cursor at %d after collapse, want last row %d", m.cursor, len(m.rows)-1)
 	}
 
-	send(m, RecordMsg(vmservice.Item{Rec: network()}, 0))
+	send(m, arrivals(network())...)
 	if got := m.rows[len(m.rows)-1].kind; got != rowHeader || len(m.rows) != 5 {
 		t.Errorf("record after collapse-all arrived open (%d rows)", len(m.rows))
 	}
 }
 
 func TestToggleAllKeepsCursorScreenRow(t *testing.T) {
-	recs := networks(12)
-	m := newModel(t, recs...)
-	send(m, key("g"))
-	for range 8 {
-		send(m, key("down"))
-	}
+	m := newModel(t, networks(12)...)
+	send(m, append(keys("g"), slices.Repeat(keys("down"), 8)...)...)
 	cur, screenRow := m.rows[m.cursor].entry, m.cursor-m.offset
 	if screenRow != 8 {
 		t.Fatalf("setup screenRow = %d, want 8", screenRow)
@@ -666,9 +598,11 @@ func TestToggleAllKeepsCursorScreenRow(t *testing.T) {
 func TestControlCharactersNeverLeakFromDataKeysOrErrors(t *testing.T) {
 	evil := appBoot()
 	evil.Data = json.RawMessage("{\"k\\u001b]52;c;aGVsbG8=\\u0007\\nline2\": \"v\u009b2J\"}")
-	evil.Error = "err\x1b[2J"
+	evil.Error, evil.Stack, evil.IsolateName = "err\x1b[2J", "frame\x1b[2J", "io\x1b[2J"
 	m := newModel(t, evil)
 	send(m, key("enter"))
+	// screen strips a raw sequence, so only its visible escape proves it safe.
+	checkShows(t, m, ` App  @io\x1b[2J [info]`, `err\x1b[2J`, `frame\x1b[2J`)
 	send(m, ConnMsg(Disconnected, "bad\nline\x1b[2J", 0))
 
 	raw := ansi.Strip(m.View().Content)
@@ -688,18 +622,16 @@ func TestReconnectKeepsRecordsAndDividesOnlyOnRestart(t *testing.T) {
 	m := newModel(t)
 	send(m, ConnMsg(Connected, "ws://a/ws", 0), RecordMsg(vmservice.Item{Rec: appBoot()}, 0))
 	send(m, ConnMsg(Disconnected, "connection lost", 0))
-	if s := screen(m); !strings.Contains(s, "disconnected: connection lost") || !strings.Contains(s, "demo boot") {
-		t.Errorf("disconnect lost records or state:\n%s", s)
-	}
+	checkShows(t, m, "disconnected: connection lost", "demo boot")
 
 	send(m, ConnMsg(Connected, "ws://a/ws", 2))
-	if s := screen(m); strings.Contains(s, restartedLabel) || !strings.Contains(s, "malformed 2") {
-		t.Errorf("same-app reconnect drew a divider or lost the malformed count:\n%s", s)
-	}
+	checkHides(t, m, restartedLabel)
+	checkShows(t, m, "malformed 2")
 
 	relaunched := appBoot()
-	relaunched.IsolateID = "isolates/2"
+	relaunched.IsolateID, relaunched.IsolateName = "isolates/2", "main"
 	send(m, RecordMsg(vmservice.Item{Rec: relaunched, Restarted: true}, 2))
+	checkHides(t, m, "@main")
 	if n := strings.Count(screen(m), restartedLabel); n != 1 {
 		t.Errorf("relaunch drew %d dividers, want 1:\n%s", n, screen(m))
 	}
@@ -708,10 +640,9 @@ func TestReconnectKeepsRecordsAndDividesOnlyOnRestart(t *testing.T) {
 func TestCapDropsOldestAndKeepsCursorOnItsRecord(t *testing.T) {
 	m := newModel(t, numbered("r%d", 0, MaxEntries)...)
 	send(m, append(keys("g"), slices.Repeat(keys("down"), 100)...)...)
+	screenRow := m.cursor - m.offset
 
-	for _, r := range numbered("r%d", MaxEntries, 5) {
-		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
-	}
+	send(m, arrivals(numbered("r%d", MaxEntries, 5)...)...)
 
 	if len(m.entries) != MaxEntries || m.dropped != 5 {
 		t.Errorf("entries = %d, dropped = %d; want %d, 5", len(m.entries), m.dropped, MaxEntries)
@@ -719,20 +650,20 @@ func TestCapDropsOldestAndKeepsCursorOnItsRecord(t *testing.T) {
 	if r, ok := m.current(); !ok || r.entry.Rec.Message != "r100" {
 		t.Errorf("cursor moved off r100 to %+v", r)
 	}
-	if s := screen(m); !strings.Contains(s, "dropped 5") {
-		t.Errorf("status lacks the dropped count:\n%s", s)
+	if got := m.cursor - m.offset; got != screenRow {
+		t.Errorf("cursor moved from screen row %d to %d", screenRow, got)
 	}
+	send(m, ConnMsg(Connected, "", 2))
+	checkShows(t, m, "10000 records · dropped 5 · malformed 2 · ≥trace")
 }
 
 func TestCapDropNeverLeavesALeadingDivider(t *testing.T) {
 	m := newModel(t, appBoot())
 	send(m, RecordMsg(vmservice.Item{Rec: appBoot(), Restarted: true}, 0))
 	recs := numbered("r%d", 0, MaxEntries-2)
-	for _, r := range recs[:len(recs)-1] {
-		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
-	}
-	send(m, keys("g", "down", "down", "down", "down")...)         // headers: appBoot, appBoot, r0, r1, r2
-	send(m, RecordMsg(vmservice.Item{Rec: recs[len(recs)-1]}, 0)) // drops the first record
+	send(m, arrivals(recs[:len(recs)-1]...)...)
+	send(m, keys("g", "down", "down", "down", "down")...) // headers: appBoot, appBoot, r0, r1, r2
+	send(m, arrivals(recs[len(recs)-1])...)               // drops the first record
 
 	if m.rows[0].kind == rowDivider {
 		t.Error("dropping the oldest record left the divider as the first row")
@@ -745,11 +676,12 @@ func TestCapDropNeverLeavesALeadingDivider(t *testing.T) {
 func TestNewerSchemaWarnsOnce(t *testing.T) {
 	r := appBoot()
 	r.V = 2
-	m := newModel(t, r, r)
+	m := sizedModel(t, 200, 20, r, r)
 
 	if s := screen(m); strings.Count(s, "schema v2") != 1 {
 		t.Errorf("want one schema warning:\n%s", s)
 	}
+	checkShows(t, m, "update strata · ? help")
 }
 
 func TestResizeClampsCursorAndPinsBottomStatusBar(t *testing.T) {
@@ -770,10 +702,30 @@ func TestResizeClampsCursorAndPinsBottomStatusBar(t *testing.T) {
 	}
 }
 
+func TestBarsSitAboveTheStatusLine(t *testing.T) {
+	// The status line drops what an open bar already shows: the query, ? help.
+	for name, tc := range map[string]struct {
+		msgs        []tea.Msg
+		bar, status string
+	}{
+		"filter": {append(keys("?", "/"), typed("jan")...), "/jan", "waiting for ./.flutter.vmservice · 2 records · ≥trace · api_client:87 fetchUser"},
+		"layers": {keys("?", "f"), " layers: ", "waiting for ./.flutter.vmservice · 2 records · ≥trace · following · api_client:87 fetchUser"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := sizedModel(t, 160, 20, appBoot(), network())
+			send(m, tc.msgs...)
+			lines := strings.Split(screen(m), "\n")
+			if len(lines) != 20 || !strings.HasPrefix(lines[17], tc.bar) || !strings.Contains(lines[18], "↑↓ move") || strings.TrimSpace(lines[19]) != tc.status {
+				t.Errorf("want 20 lines ending in %q, the help bar and %q; got %d:\n%s", tc.bar, tc.status, len(lines), screen(m))
+			}
+		})
+	}
+}
+
 func TestWaitingStateBeforeAnyRecord(t *testing.T) {
 	m := newModel(t)
-	if s := screen(m); !strings.Contains(s, "waiting for ./.flutter.vmservice") {
-		t.Errorf("no waiting state:\n%s", s)
+	if body, _, _ := strings.Cut(screen(m), "\n"); body != "waiting for ./.flutter.vmservice" {
+		t.Errorf("empty body says %q, want what it waits for", body)
 	}
 }
 
@@ -786,15 +738,14 @@ func FuzzViewSafetyAndGeometry(f *testing.F) {
 		h = 3 + ((h%60)+60)%60
 		m := NewWithOptions(Options{Target: "target\x1b[2J"})
 		send(m, tea.WindowSizeMsg{Width: w, Height: h})
-		r := appBoot()
-		r.Message = msg
+		r := boot(msg)
 		r.Layer = layer
 		r.Error = errStr
 		r.Stack = "frame1\x1b[31m\nframe2\x9b2J"
 		if len(rawData) > 0 {
 			r.Data = json.RawMessage(rawData)
 		}
-		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
+		send(m, arrivals(r)...)
 		send(m, key("enter"))
 		if wrap {
 			send(m, key("w"))
@@ -847,9 +798,7 @@ func TestPasteIntoFilterAppliesQuery(t *testing.T) {
 	if m.query != "jane" || len(m.rows) != 1 {
 		t.Errorf("after pasting Jane: query = %q, rows = %d; want %q, 1", m.query, len(m.rows), "jane")
 	}
-	if s := screen(m); !strings.Contains(s, "/jane") {
-		t.Errorf("status bar lacks the pasted query:\n%s", s)
-	}
+	checkShows(t, m, "/jane")
 }
 
 func TestReopenedFilterKeepsFollowUntilQueryChanges(t *testing.T) {
@@ -865,6 +814,9 @@ func TestReopenedFilterKeepsFollowUntilQueryChanges(t *testing.T) {
 	if !m.follow || m.query != "jane" {
 		t.Errorf("follow = %v, query = %q after reopening the filter without editing; want true, %q", m.follow, m.query, "jane")
 	}
+	if send(m, keys("enter", "esc")...); len(m.rows) != 3 || m.cursor != 1 {
+		t.Errorf("after esc: cursor %d of %d rows, want 1 of 3, still on Network", m.cursor, len(m.rows))
+	}
 }
 
 func TestWheelScrollsWrappedRows(t *testing.T) {
@@ -879,9 +831,7 @@ func TestWheelScrollsWrappedRows(t *testing.T) {
 	}
 
 	send(m, append(keys("g"), slices.Repeat([]tea.Msg{wheelDown}, n)...)...)
-	if s := screen(m); !strings.Contains(s, fmt.Sprintf("record %d", n-1)) {
-		t.Errorf("wheel-down under wrap never reached the last record:\n%s", s)
-	}
+	checkShows(t, m, fmt.Sprintf("record %d", n-1))
 }
 
 func TestWheelUpKeepsTheCursorOnTheLowestWholeRow(t *testing.T) {
@@ -898,25 +848,16 @@ func TestWheelUpKeepsTheCursorOnTheLowestWholeRow(t *testing.T) {
 }
 
 func TestCursorSurvivesRebuildThroughZeroRows(t *testing.T) {
-	setup := func(t *testing.T) *Model {
-		t.Helper()
-		m := newModel(t, numbered("r%d", 0, 50)...)
-		send(m, append(keys("g"), slices.Repeat(keys("down"), 30)...)...)
-		return m
-	}
 	for name, steps := range map[string][]tea.Msg{
 		"level cycle": slices.Repeat(keys("L"), 9),
 		"filter typo": append(append([]tea.Msg{key("/")}, typed("r3zz")...),
 			tea.KeyPressMsg{Code: tea.KeyBackspace}, tea.KeyPressMsg{Code: tea.KeyBackspace}, key("esc")),
 	} {
 		t.Run(name, func(t *testing.T) {
-			m := setup(t)
+			m := newModel(t, numbered("r%d", 0, 50)...)
+			send(m, append(keys("g"), slices.Repeat(keys("down"), 30)...)...)
 			send(m, steps...)
-			r, ok := m.current()
-			if !ok {
-				t.Fatal("no cursor row after passing through zero rows")
-			}
-			if got := r.entry.Rec.Message; got != "r30" {
+			if got := header(t, m); got != "r30" {
 				t.Errorf("cursor on %q after passing through zero rows, want r30", got)
 			}
 		})
@@ -924,8 +865,7 @@ func TestCursorSurvivesRebuildThroughZeroRows(t *testing.T) {
 }
 
 func TestCursorStaysOnItsLineInsideMultiLineBlocksAcrossRebuilds(t *testing.T) {
-	r := appBoot()
-	r.Message = "m1\nm2\nm3"
+	r := boot("m1\nm2\nm3")
 	r.Data = json.RawMessage(`{"sql":"s1\ns2\ns3"}`)
 	r.Error = "e1\ne2\ne3"
 	r.Stack = "f1\nf2\nf3\nf4\nf5"
@@ -938,13 +878,7 @@ func TestCursorStaysOnItsLineInsideMultiLineBlocksAcrossRebuilds(t *testing.T) {
 				m := newModel(t, r)
 				send(m, keys("enter", "g")...)
 				stepInside(t, m)
-				for range len(m.rows) {
-					if m.rows[m.cursor].text == line {
-						break
-					}
-					send(m, key("down"))
-				}
-				if m.rows[m.cursor].text != line {
+				if !pressTo(m, key("down"), func() bool { return m.rows[m.cursor].text == line }) {
 					t.Fatalf("no row %q", line)
 				}
 				send(m, trigger)
@@ -959,11 +893,8 @@ func TestCursorStaysOnItsLineInsideMultiLineBlocksAcrossRebuilds(t *testing.T) {
 func TestRestartDividerSurvivesFilteredFirstRecord(t *testing.T) {
 	m := newModel(t, appBoot())
 	send(m, keys("L", "L")...) // ≥info hides stateTrace
-	after := appBoot()
-	after.Message = "after restart"
-
 	send(m, RecordMsg(vmservice.Item{Rec: stateTrace(), Restarted: true}, 0))
-	send(m, RecordMsg(vmservice.Item{Rec: after}, 0))
+	send(m, arrivals(boot("after restart"))...)
 
 	s := screen(m)
 	if strings.Count(s, "── "+restartedLabel) != 1 || strings.Index(s, restartedLabel) > strings.Index(s, "after restart") || m.records != 3 {
@@ -973,20 +904,19 @@ func TestRestartDividerSurvivesFilteredFirstRecord(t *testing.T) {
 
 func TestCtrlCQuitsInEveryMode(t *testing.T) {
 	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
-	for name, open := range map[string][]tea.Msg{
-		"normal": nil,
-		"filter": keys("/"),
-		"layer":  keys("f"),
+	for name, msgs := range map[string][]tea.Msg{
+		"normal": {ctrlC},
+		"filter": {key("/"), ctrlC},
+		"layer":  {key("f"), ctrlC},
+		"q":      {key("q")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			m := newModel(t, appBoot())
-			send(m, open...)
-			cmd := send(m, ctrlC)
+			cmd := send(newModel(t, appBoot()), msgs...)
 			if cmd == nil {
-				t.Fatal("ctrl+c returned no command, want tea.Quit")
+				t.Fatal("the last key returned no command, want tea.Quit")
 			}
 			if _, quit := cmd().(tea.QuitMsg); !quit {
-				t.Error("ctrl+c did not quit")
+				t.Error("the last key did not quit")
 			}
 		})
 	}
@@ -1017,19 +947,44 @@ func shows(m *Model, s string) bool {
 	return strings.Contains(strings.ReplaceAll(screen(m), "\n", ""), s)
 }
 
+// checkShows fails for each of want that [shows] does not find.
+func checkShows(t *testing.T, m *Model, want ...string) {
+	t.Helper()
+	for _, s := range want {
+		if !shows(m, s) {
+			t.Errorf("screen lacks %q:\n%s", s, screen(m))
+		}
+	}
+}
+
+// checkHides fails for each of gone that [shows] finds.
+func checkHides(t *testing.T, m *Model, gone ...string) {
+	t.Helper()
+	for _, s := range gone {
+		if shows(m, s) {
+			t.Errorf("screen shows %q:\n%s", s, screen(m))
+		}
+	}
+}
+
 func onBlob(m *Model) bool {
 	r, ok := m.current()
 	return ok && r.node != nil && r.node.Key == "blob"
 }
 
-func pressUntil(m *Model, msg tea.Msg, s string) bool {
+// pressTo sends msg until done, at most 1000 times; it reports whether it was.
+func pressTo(m *Model, msg tea.Msg, done func() bool) bool {
 	for range 1000 {
-		if shows(m, s) {
+		if done() {
 			return true
 		}
 		send(m, msg)
 	}
-	return shows(m, s)
+	return done()
+}
+
+func pressUntil(m *Model, msg tea.Msg, s string) bool {
+	return pressTo(m, msg, func() bool { return shows(m, s) })
 }
 
 var (
@@ -1066,8 +1021,7 @@ func TestWrapScrollsThroughRowTallerThanBody(t *testing.T) {
 }
 
 func TestWrapTallRowShowsTheRightScreenful(t *testing.T) {
-	long := appBoot()
-	long.Message = "MSG-START " + strings.Repeat("word ", 800) + "MSG-END"
+	long := boot("MSG-START " + strings.Repeat("word ", 800) + "MSG-END")
 	for name, tc := range map[string]struct {
 		after      []record.Record
 		msgs       []tea.Msg
@@ -1078,7 +1032,7 @@ func TestWrapTallRowShowsTheRightScreenful(t *testing.T) {
 		"from below by wheel":     {[]record.Record{stateTrace()}, []tea.Msg{key("G"), wheelUp}, true, "THE-END", "THE-START"},
 		"from above after an up":  {[]record.Record{stateTrace()}, keys("G", "up", "g", "down"), true, "THE-START", ""}, // one down: the header steps straight onto the tall blob
 		"following, jump to end":  {nil, keys("G"), false, "THE-END", "THE-START"},
-		"following, record lands": {[]record.Record{stateTrace()}, []tea.Msg{key("G"), RecordMsg(vmservice.Item{Rec: long}, 0)}, false, "MSG-END", "MSG-START"},
+		"following, record lands": {[]record.Record{stateTrace()}, append(keys("G"), arrivals(long)...), false, "MSG-END", "MSG-START"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := tallModelThen(t, tc.after...)
@@ -1106,6 +1060,8 @@ func TestWrapStatusShowsLinePositionInsideTallRow(t *testing.T) {
 		"narrow":             {width: 30, downs: 1, first: 1},
 		"wheel down":         {width: tallW, downs: 1, then: []tea.Msg{wheelDown}, first: 1 + wheelStep},
 		"wheel down then up": {width: tallW, downs: 1, then: []tea.Msg{wheelDown, wheelDown, wheelUp}, first: 1 + wheelStep},
+		"page down":          {width: tallW, downs: 1, then: keys("pgdown"), first: 1 + tallH - 2},
+		"page down then up":  {width: tallW, downs: 1, then: keys("pgdown", "pgup"), first: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := tallModel(t)
@@ -1163,13 +1119,12 @@ func TestWrapTallRowStaysReadableAfterResizeAndWrapToggle(t *testing.T) {
 			m := tallModel(t)
 			pressUntil(m, key("down"), "THE-END")
 			send(m, tc.msgs...)
-			for _, s := range tc.want {
-				if !shows(m, s) {
-					t.Errorf("%s not shown right after the change:\n%s", s, screen(m))
-				}
-			}
+			checkShows(t, m, tc.want...)
 			if got, want := len(strings.Split(screen(m), "\n")), m.height; got != want {
 				t.Errorf("screen has %d lines, want %d", got, want)
+			}
+			if got := lipgloss.Width(screen(m)); got > m.width {
+				t.Errorf("screen is %d cells wide, want at most %d", got, m.width)
 			}
 			if !onBlob(m) {
 				t.Fatalf("cursor left the blob row:\n%s", screen(m))
@@ -1192,8 +1147,7 @@ func tokens(prefix string, n int) string {
 
 func TestWrapEveryLineReachableByDownAloneAndUpAlone(t *testing.T) {
 	short := appBoot()
-	tallHead := appBoot()
-	tallHead.Message = "head " + tokens("h", 120)
+	tallHead := boot("head " + tokens("h", 120))
 	tallData := network()
 	tallData.Data = json.RawMessage(fmt.Sprintf(`{"blob":%q,"n":1}`, tokens("d", 150)))
 	last := stateTrace()
@@ -1230,13 +1184,14 @@ func TestWrapEveryLineReachableByDownAloneAndUpAlone(t *testing.T) {
 }
 
 func TestWrapSingleTallRowScrollsByPage(t *testing.T) {
-	rec := appBoot()
-	rec.Message = "SOLO-START " + strings.Repeat("word ", 600) + "SOLO-END"
-	m := sizedModel(t, tallW, tallH, rec)
+	m := sizedModel(t, tallW, tallH, boot("SOLO-START "+strings.Repeat("word ", 600)+"SOLO-END"))
 	send(m, keys("w", "g")...)
-	if !shows(m, "SOLO-START") || shows(m, "SOLO-END") {
-		t.Fatalf("initial screen did not start at top of solo tall row:\n%s", screen(m))
-	}
+	checkShows(t, m, "SOLO-START")
+	checkHides(t, m, "SOLO-END")
+	send(m, keys("down", "down")...)
+	checkShows(t, m, "line 3-25/")
+	send(m, key("up"))
+	checkShows(t, m, "line 2-24/")
 	if !pressUntil(m, key("pgdown"), "SOLO-END") {
 		t.Fatalf("pgdown never reached SOLO-END on a single tall row:\n%s", screen(m))
 	}
@@ -1387,9 +1342,7 @@ func checkWalkStep(t *rapid.T, m *Model, before rowID, msg tea.Msg) {
 }
 
 func TestWrapTallCursorDoesNotStallIncomingRecords(t *testing.T) {
-	huge := appBoot()
-	huge.Message = strings.Repeat("segment-with-delimiters/a?b=1&c=2 ", 3000) // ~102 KB
-	m := sizedModel(t, tallW, tallH, huge)
+	m := sizedModel(t, tallW, tallH, boot(strings.Repeat("segment-with-delimiters/a?b=1&c=2 ", 3000))) // ~102 KB
 	send(m, keys("w", "g", "down")...)
 	_ = m.View()
 
@@ -1397,7 +1350,7 @@ func TestWrapTallCursorDoesNotStallIncomingRecords(t *testing.T) {
 	for i := range 200 {
 		r := stateTrace()
 		r.Seq = int64(i + 2)
-		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
+		send(m, arrivals(r)...)
 		_ = m.View()
 	}
 	if d := time.Since(start); d > 2*time.Second {
@@ -1500,12 +1453,7 @@ func TestWrapScrolledTallRowKeepsItsColours(t *testing.T) {
 			want := cells(tc.style)[0][0].fg
 			m := sizedModel(t, tallW, tallH, tc.rec)
 			send(m, keys("g", "enter", "w")...)
-			for range 10 {
-				if linePos.MatchString(screen(m)) {
-					break
-				}
-				send(m, key("down"))
-			}
+			pressTo(m, key("down"), func() bool { return linePos.MatchString(screen(m)) })
 			send(m, key("down"))
 			if got := linePos.FindString(screen(m)); got != "line 2-24/"+strconv.Itoa(m.maxLineOff()+m.bodyHeight()) {
 				t.Fatalf("status shows %q, want one line into the tall row:\n%s", got, screen(m))
@@ -1535,8 +1483,7 @@ func TestWrapScrolledTallRowKeepsItsColours(t *testing.T) {
 }
 
 func TestWrapJumpOntoAnotherTallRowOpensAtItsFirstLine(t *testing.T) {
-	second := appBoot()
-	second.Message = "SECOND-HEAD " + strings.Repeat("y", 4000)
+	second := boot("SECOND-HEAD " + strings.Repeat("y", 4000))
 	second.Data = json.RawMessage(`{"n":1}`)
 	m := tallModelThen(t, second)
 	send(m, append(slices.Repeat(keys("down"), 12), key("tab"))...)
@@ -1546,8 +1493,7 @@ func TestWrapJumpOntoAnotherTallRowOpensAtItsFirstLine(t *testing.T) {
 }
 
 func TestWrapOpenRecordWithTallHeaderScrollsPastBody(t *testing.T) {
-	rec := appBoot()
-	rec.Message = "HEAD-START " + strings.Repeat("word ", 200) + "HEAD-END"
+	rec := boot("HEAD-START " + strings.Repeat("word ", 200) + "HEAD-END")
 	rec.Data = json.RawMessage(`{"a":1,"b":2}`)
 	recs := append([]record.Record{rec, stateTrace()}, numbered("after %02d", 1, 12)...)
 	for name, step := range map[string]tea.Msg{
@@ -1581,33 +1527,30 @@ func TestWrapOpenRecordWithTallHeaderScrollsPastBody(t *testing.T) {
 			}
 		})
 	}
-	t.Run("wheel up onto tall header", func(t *testing.T) {
-		m := sizedModel(t, 40, 10, recs...)
-		send(m, keys("g", "enter", "w")...)
-		for m.offset == 0 {
-			send(m, key("down"))
-		}
-		if m.cursor != 0 || m.offset != 1 {
-			t.Fatalf("setup cursor=%d, offset=%d, want 0, 1", m.cursor, m.offset)
-		}
-		send(m, wheelUp)
-		if !shows(m, "HEAD-END") || shows(m, "HEAD-START") {
-			t.Fatalf("wheel up onto tall header did not land at its last screenful:\n%s", screen(m))
-		}
-	})
+	for name, up := range map[string]tea.Msg{"wheel up onto tall header": wheelUp, "up onto tall header": key("up")} {
+		t.Run(name, func(t *testing.T) {
+			m := sizedModel(t, 40, 10, recs...)
+			send(m, keys("g", "enter", "w")...)
+			pressTo(m, key("down"), func() bool { return m.offset != 0 })
+			if m.cursor != 0 || m.offset != 1 {
+				t.Fatalf("setup cursor=%d, offset=%d, want 0, 1", m.cursor, m.offset)
+			}
+			send(m, up)
+			checkShows(t, m, "HEAD-END")
+			checkHides(t, m, "HEAD-START")
+		})
+	}
 }
 
 func TestUnwrappedFollowDoesNotParseHiddenPreviews(t *testing.T) {
-	recs := networks(50)
-	m := sizedModel(t, 120, 10, recs...)
+	m := sizedModel(t, 120, 10, networks(50)...)
 	if m.entries[0].Tree != nil || m.entries[0].previewDone {
 		t.Fatal("hidden entry was parsed and rendered during unwrapped follow")
 	}
 }
 
 func TestToggleAllCollapseUnderFollowAndWrapFillsBody(t *testing.T) {
-	recs := networks(30)
-	m := sizedModel(t, 120, 20, recs...)
+	m := sizedModel(t, 120, 20, networks(30)...)
 	send(m, keys("w", "E", "E")...)
 	if !m.follow || m.cursor != 29 || m.offset != 29-(m.bodyHeight()-1) {
 		t.Fatalf("follow=%v, cursor=%d, offset=%d; want true, 29, %d", m.follow, m.cursor, m.offset, 29-(m.bodyHeight()-1))
@@ -1617,7 +1560,7 @@ func TestToggleAllCollapseUnderFollowAndWrapFillsBody(t *testing.T) {
 func TestToggleAllDoesNotParseFilteredOutRecords(t *testing.T) {
 	m := newModel(t, stateTrace(), network())
 	send(m, keys("L", "L", "E")...) // ≥info hides stateTrace
-	send(m, RecordMsg(vmservice.Item{Rec: stateTrace()}, 0))
+	send(m, arrivals(stateTrace())...)
 	if m.entries[0].Tree != nil || m.entries[2].Tree != nil {
 		t.Fatal("toggleAll / addEntry parsed JSON for filtered-out records")
 	}
@@ -1625,9 +1568,7 @@ func TestToggleAllDoesNotParseFilteredOutRecords(t *testing.T) {
 		t.Fatal("visible record was not expanded")
 	}
 	send(m, slices.Repeat(keys("L"), 7)...) // cycle back to ≥trace
-	if !strings.Contains(screen(m), "items") {
-		t.Fatalf("deferred expand did not materialize once filter revealed record:\n%s", screen(m))
-	}
+	checkShows(t, m, "items")               // the expand deferred while the filter hid it
 }
 
 func TestToggleAllCollapseDoesNotParseFilteredOutRecords(t *testing.T) {
@@ -1635,7 +1576,7 @@ func TestToggleAllCollapseDoesNotParseFilteredOutRecords(t *testing.T) {
 	hidden.Stack = "#0 main (app.dart:1)\n#1 run (app.dart:2)"
 	m := newModel(t, hidden, network())
 	send(m, keys("L", "L", "E")...) // ≥info hides stateTrace
-	send(m, RecordMsg(vmservice.Item{Rec: hidden}, 0))
+	send(m, arrivals(hidden)...)
 	send(m, key("E"))
 	if m.openAll {
 		t.Fatal("second E did not collapse")
@@ -1657,11 +1598,7 @@ func TestHelpBarListsEveryBoundKey(t *testing.T) {
 	t.Parallel()
 	m := sizedModel(t, 250, 20, appBoot())
 	send(m, key("?"))
-	for _, s := range []string{"Tab/S-Tab next", "PgUp/PgDn page", "y/Y copy", "v select", "f/F layer", "End follow", "Home top", "? help"} {
-		if !shows(m, s) {
-			t.Errorf("help bar lacks %q:\n%s", s, screen(m))
-		}
-	}
+	checkShows(t, m, "Tab/S-Tab next", "PgUp/PgDn page", "y/Y copy", "v select", "f/F layer", "End follow", "Home top", "? help")
 }
 
 // clip is the clipboard text cmd sets, or "" for none.
@@ -1683,25 +1620,28 @@ func checkCopiedJSON(t *testing.T, cmd tea.Cmd, recs ...record.Record) {
 
 func TestRangeSelectCopiesEveryRecordBetweenAnchorAndCursor(t *testing.T) {
 	t.Parallel()
-	recs := numbered("rec %d", 0, 4)
+	recs, full := numbered("rec %d", 0, 4), numbered("r%d", 0, MaxEntries+1)
 	for name, tc := range map[string]struct {
-		keys   []string
-		want   []record.Record
-		notice string
+		recs, late, want []record.Record // late: arriving between the keys and Y
+		keys             []string
+		notice           string
 	}{
-		"forward Y is JSON lines": {keys: []string{"g", "v", "down", "down", "Y"}, want: recs[:3], notice: "copied 3 records"},
-		"upward keeps time order": {keys: []string{"v", "up", "up", "Y"}, want: recs[1:], notice: "copied 3 records"},
-		"anchor alone is one":     {keys: []string{"g", "down", "v", "Y"}, want: recs[1:2], notice: "copied 1 record ·"},
-		"End stops at the last":   {keys: []string{"g", "down", "v", "end", "Y"}, want: recs[1:], notice: "copied 3 records"},
+		"forward Y is JSON lines":     {recs: recs, keys: []string{"home", "v", "down", "down"}, want: recs[:3], notice: "copied 3 records"},
+		"upward keeps time order":     {recs: recs, keys: []string{"v", "up", "up"}, want: recs[1:], notice: "copied 3 records"},
+		"anchor alone is one":         {recs: recs, keys: []string{"g", "down", "v"}, want: recs[1:2], notice: "copied 1 record ·"},
+		"End stops at the last":       {recs: recs, keys: []string{"g", "down", "v", "end"}, want: recs[1:], notice: "copied 3 records"},
+		"End ignores later arrivals":  {recs: recs[:2], keys: []string{"g", "v", "end"}, late: recs[2:], want: recs[:2], notice: "copied 2 records"},
+		"Tab extends":                 {recs: networks(3), keys: []string{"g", "v", "tab", "tab"}, want: networks(3), notice: "copied 3 records"},
+		"v stops following":           {recs: recs[:2], keys: []string{"v"}, late: recs[2:], want: recs[1:2], notice: "copied 1 record ·"},
+		"a dropped anchor shrinks it": {recs: full[:MaxEntries], keys: []string{"g", "v", "down", "down"}, late: full[MaxEntries:], want: full[1:3], notice: "copied 2 records"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			m := newModel(t, recs...)
-			send(m, keys(tc.keys[:len(tc.keys)-1]...)...)
-			checkCopiedJSON(t, send(m, key(tc.keys[len(tc.keys)-1])), tc.want...)
-			if !shows(m, tc.notice) {
-				t.Errorf("status lacks %q:\n%s", tc.notice, screen(m))
-			}
+			m := newModel(t, tc.recs...)
+			send(m, keys(tc.keys...)...)
+			send(m, arrivals(tc.late...)...)
+			checkCopiedJSON(t, send(m, key("Y")), tc.want...)
+			checkShows(t, m, tc.notice)
 			if m.selAnchor != nil {
 				t.Error("selection survived the copy")
 			}
@@ -1720,56 +1660,29 @@ func TestRangeSelectYDescribesEachRecordSeparatedByABlankLine(t *testing.T) {
 	}
 }
 
-func TestRangeSelectExtendsByTab(t *testing.T) {
-	t.Parallel()
-	m := newModel(t, appBoot(), network(), network())
-	checkCopiedJSON(t, send(m, keys("g", "v", "tab", "tab", "Y")...), appBoot(), network(), network())
-}
-
-func TestRangeSelectEndIgnoresLaterArrivals(t *testing.T) {
-	t.Parallel()
-	recs := numbered("rec %d", 0, 5)
-	m := newModel(t, recs[:3]...)
-	send(m, keys("g", "v", "end")...)
-	for _, r := range recs[3:] {
-		send(m, RecordMsg(vmservice.Item{Rec: r}, 0))
-	}
-	checkCopiedJSON(t, send(m, key("Y")), recs[:3]...)
-}
-
 func TestRangeSelectNoticeAndStatus(t *testing.T) {
 	t.Parallel()
 	m := newModel(t, numbered("rec %d", 0, 4)...)
 	send(m, keys("g", "v", "down", "down")...)
-	if !shows(m, "3 selected") {
-		t.Errorf("status lacks selection count:\n%s", screen(m))
-	}
+	checkShows(t, m, "3 selected")
 	marked := lo.Filter(strings.Split(screen(m), "\n"), func(l string, _ int) bool { return strings.HasPrefix(l, selMark+" ") })
 	if len(marked) != 2 { // rec 0 and rec 1; rec 2 carries the cursor
 		t.Errorf("marked %d rows, want 2:\n%s", len(marked), screen(m))
 	}
 	send(m, key("y"))
-	if !shows(m, "copied 3 records") {
-		t.Errorf("status lacks copy notice:\n%s", screen(m))
-	}
-	if shows(m, "selected") || strings.Contains(screen(m), selMark) {
-		t.Errorf("selection still shown after copy:\n%s", screen(m))
-	}
+	checkShows(t, m, "copied 3 records")
+	checkHides(t, m, "selected", selMark)
 }
 
 func TestRangeSelectSkipsHiddenRecordsAndDividers(t *testing.T) {
 	t.Parallel()
 	recs := numbered("rec %d", 0, 3)
-	other := appBoot()
-	other.Seq, other.Message = 99, "other"
-	m := newModel(t, recs[0], other)
+	m := newModel(t, recs[0], boot("other"))
 	send(m, RecordMsg(vmservice.Item{Rec: recs[1], Restarted: true}, 0))
-	send(m, RecordMsg(vmservice.Item{Rec: recs[2]}, 0))
+	send(m, arrivals(recs[2])...)
 	send(m, filterBy("rec")...)
 	send(m, keys("g", "v", "down", "down")...)
-	if !shows(m, "3 selected") {
-		t.Errorf("status lacks the visible count:\n%s", screen(m))
-	}
+	checkShows(t, m, "3 selected")
 	if !slices.ContainsFunc(strings.Split(screen(m), "\n"), func(l string) bool { return strings.HasPrefix(l, "  ── "+restartedLabel) }) {
 		t.Errorf("divider inside the selection is marked or missing:\n%s", screen(m))
 	}
@@ -1784,14 +1697,6 @@ func TestRangeSelectFromInsideARecordCopiesWholeRecords(t *testing.T) {
 	checkCopiedJSON(t, send(m, key("Y")), appBoot(), network())
 }
 
-func TestRangeSelectStopsFollowing(t *testing.T) {
-	t.Parallel()
-	m := newModel(t, numbered("rec %d", 0, 2)...)
-	send(m, key("v"))
-	send(m, RecordMsg(vmservice.Item{Rec: numbered("rec %d", 2, 1)[0]}, 0))
-	checkCopiedJSON(t, send(m, key("Y")), numbered("rec %d", 1, 1)[0])
-}
-
 func TestRangeSelectCancels(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1803,6 +1708,7 @@ func TestRangeSelectCancels(t *testing.T) {
 		"level change":      {keys: []string{"L"}, wantQuery: "rec"},
 		"layer change":      {keys: []string{"f", "a", "enter"}, wantQuery: "rec"},
 		"esc keeps filter":  {keys: []string{"esc"}, wantQuery: "rec"},
+		"help closes first": {keys: []string{"?", "esc", "esc"}, wantQuery: "rec"},
 		"c clears records":  {keys: []string{"c"}, wantQuery: "rec"},
 		"second esc filter": {keys: []string{"esc", "esc"}},
 	} {
@@ -1820,15 +1726,6 @@ func TestRangeSelectCancels(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRangeSelectShrinksWhenItsAnchorIsDropped(t *testing.T) {
-	t.Parallel()
-	recs := numbered("r%d", 0, MaxEntries+1)
-	m := newModel(t, recs[:MaxEntries]...)
-	send(m, keys("g", "v", "down", "down")...)
-	send(m, RecordMsg(vmservice.Item{Rec: recs[MaxEntries]}, 0))
-	checkCopiedJSON(t, send(m, key("Y")), recs[1:3]...)
 }
 
 func TestHighlightLayersMatchStyleOverBaseAndKeepsTheRest(t *testing.T) {
@@ -1870,9 +1767,7 @@ func TestNonJSONDataShowsRawAndCopiesItAfterDataLabel(t *testing.T) {
 	r.Data = json.RawMessage("{not json")
 	m := newModel(t, r)
 	send(m, key("enter"))
-	if !shows(m, "{not json") {
-		t.Errorf("raw data not shown:\n%s", screen(m))
-	}
+	checkShows(t, m, "{not json")
 	if got := clip(send(m, key("y"))); !strings.HasSuffix(got, "\ndata: {not json") {
 		t.Errorf("copied %q, want it to end with the raw data after \"data: \"", got)
 	}
@@ -1881,19 +1776,14 @@ func TestNonJSONDataShowsRawAndCopiesItAfterDataLabel(t *testing.T) {
 func TestLayerBarWithNoLayersSaysSo(t *testing.T) {
 	m := newModel(t)
 	send(m, key("f"))
-	if !shows(m, "layers: none seen yet") {
-		t.Errorf("empty layer bar lacks its notice:\n%s", screen(m))
-	}
+	checkShows(t, m, "layers: none seen yet")
 }
 
 func TestLayerBarMarksOnlyFilteredLayersAndNumbersChips(t *testing.T) {
 	m := newModel(t, appBoot(), network())
 	send(m, key("f"))
-	if !shows(m, "1:[ ]") || !shows(m, "2:[ ]") || strings.Contains(screen(m), "✓") {
-		t.Errorf("unfiltered bar should number chips with no check:\n%s", screen(m))
-	}
+	checkShows(t, m, "1:[ ]", "2:[ ]")
+	checkHides(t, m, "✓")
 	send(m, key("2"))
-	if !shows(m, "1:[ ]") || !shows(m, "2:[✓]") {
-		t.Errorf("only the toggled layer should be checked:\n%s", screen(m))
-	}
+	checkShows(t, m, "1:[ ]", "2:[✓]")
 }

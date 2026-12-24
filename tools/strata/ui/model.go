@@ -135,7 +135,6 @@ type anchor struct {
 type wrapMemo struct {
 	in    string
 	width int
-	wrap  bool
 	out   []string
 }
 
@@ -165,7 +164,7 @@ type nav struct {
 type Model struct {
 	target string
 	replay bool
-	th     theme // Mocha until the terminal reports a light background
+	th     theme // neutral until the terminal reports its background
 
 	entries  []*Entry
 	entryIdx map[*Entry]int // chronological position for cursor anchoring
@@ -385,15 +384,17 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		m.cursor, m.offset, m.lineOff = 0, 0, 0
 		m.follow = false
 	case "enter", "space":
-		if !m.onHeader() {
-			m.toggle()
-		} else if m.expandAll() {
-			m.reveal()
+		if m.onHeader() {
+			if m.expandAll() {
+				m.reveal()
+			}
+		} else if !m.setFold(true) {
+			m.setFold(false)
 		}
 	case "right", "l":
 		switch {
 		case !m.onHeader():
-			if !m.open() {
+			if !m.setFold(true) {
 				m.descend()
 			}
 		case m.deepen():
@@ -446,22 +447,19 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 			m.refilter()
 		}
 	case "esc":
-		if m.showHelp {
+		switch {
+		case m.showHelp:
 			m.showHelp = false
-			return nil
-		}
-		if m.selAnchor != nil {
+		case m.selAnchor != nil:
 			m.selAnchor = nil
-			return nil
+		case m.exitRecord():
+		default:
+			if m.query != "" && len(m.rows) > 0 {
+				m.follow = false
+			}
+			m.filter.Reset()
+			m.setQuery("")
 		}
-		if m.exitRecord() {
-			return nil
-		}
-		if m.query != "" && len(m.rows) > 0 {
-			m.follow = false
-		}
-		m.filter.Reset()
-		m.setQuery("")
 	case "L":
 		m.level = (m.level + 1) % len(record.Levels)
 		m.refilter()
@@ -509,41 +507,27 @@ func (m *Model) page(delta int) {
 // lines (negative = up, positive = down), never skipping lines of a tall row
 // or pushing an unread row off screen.
 func (m *Model) stepCursor(delta int) {
-	if delta == 0 {
-		return
-	}
 	if delta < 0 {
 		m.follow = false
-		if m.lineOff > 0 {
-			m.lineOff = max(m.lineOff+delta, 0)
-			return
-		}
-	} else if hi := m.maxLineOff(); m.lineOff < hi {
-		m.lineOff = min(m.lineOff+delta, hi)
+	}
+	if m.scrollRow(delta) {
 		return
 	}
-	if !m.wrap {
-		m.cursor += delta
-	} else {
-		dir, budget := 1, delta
-		if delta < 0 {
-			dir, budget = -1, -delta
+	dir, budget := clamp(delta, -1, 1), abs(delta)
+	for spent := 0; spent < budget; {
+		next := m.cursor + dir
+		if next < 0 || next >= len(m.rows) {
+			break
 		}
-		for spent := 0; spent < budget; {
-			next := m.cursor + dir
-			if next < 0 || next >= len(m.rows) {
-				break
-			}
-			prev := m.cursor
-			m.cursor = next
-			w := len(m.wrappedLines(next))
-			if spent > 0 && spent+w > budget {
-				m.cursor = prev
-				break
-			}
-			m.fromBelow = dir < 0
-			spent += w
+		prev := m.cursor
+		m.cursor = next
+		n := m.lineCount(next)
+		if spent > 0 && spent+n > budget {
+			m.cursor = prev
+			break
 		}
+		m.fromBelow = dir < 0
+		spent += n
 	}
 	if delta < 0 && m.cursor < m.offset && (m.cursor <= 0 || m.onHeader()) {
 		m.offset = max(m.cursor, 0)
@@ -566,17 +550,12 @@ func (m *Model) jumpMatch(dir int) {
 	if m.query == "" || len(m.rows) == 0 {
 		return
 	}
-	m.follow = false
-	n := len(m.rows)
-	for step := 1; step <= n; step++ {
-		i := (m.cursor + dir*step + n) % n
-		r := m.rows[i]
-		if r.entry.Divider == "" && strings.Contains(r.entry.search(), m.query) && r.kind == rowHeader {
-			m.cursor = i
-			m.reveal()
-			return
-		}
+	// Every visible record matches the query, so the next match is the next header.
+	if !m.jumpRecord(dir) { // wrap around
+		m.cursor = lo.Ternary(dir > 0, -1, len(m.rows))
+		m.jumpRecord(dir)
 	}
+	m.reveal()
 }
 
 func (m *Model) yankFocused() tea.Cmd {
@@ -587,9 +566,7 @@ func (m *Model) yankFocused() tea.Cmd {
 	var text string
 	switch r.kind {
 	case rowNode, rowScalarLine:
-		if r.node != nil {
-			text = r.node.CopyText()
-		}
+		text = r.node.CopyText()
 	case rowErrorLabel, rowErrorText:
 		text = r.entry.Rec.Error
 	case rowStackLabel, rowStackLine:
@@ -688,31 +665,19 @@ func (m *Model) yankRecordJSON() tea.Cmd {
 
 func describeEntry(e *Entry) string {
 	rec := e.Rec
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s [%s] %s: %s",
-		rec.Time.Local().Format("15:04:05.000"),
-		rec.Layer,
-		rec.Level,
-		rec.Message,
-	)
-	if len(rec.Data) > 0 {
-		if t := e.tree(); t != nil {
-			b.WriteString("\ndata: ")
-			b.WriteString(t.PrettyJSON())
-		} else {
-			b.WriteString("\ndata: ")
-			b.Write(rec.Data)
-		}
+	text := fmt.Sprintf("%s [%s] %s: %s", rec.Time.Local().Format("15:04:05.000"), rec.Layer, rec.Level, rec.Message)
+	if t := e.tree(); t != nil {
+		text += "\ndata: " + t.PrettyJSON()
+	} else if len(rec.Data) > 0 {
+		text += "\ndata: " + string(rec.Data)
 	}
 	if rec.Error != "" {
-		b.WriteString("\nerror: ")
-		b.WriteString(rec.Error)
+		text += "\nerror: " + rec.Error
 	}
 	if rec.Stack != "" {
-		b.WriteByte('\n')
-		b.WriteString(strings.TrimRight(rec.Stack, "\n"))
+		text += "\n" + strings.TrimRight(rec.Stack, "\n")
 	}
-	return b.String()
+	return text
 }
 
 func (m *Model) setQuery(q string) {
@@ -734,18 +699,13 @@ func (m *Model) wheel(b tea.MouseButton) {
 	switch b {
 	case tea.MouseWheelUp:
 		m.follow = false
-		if m.lineOff > 0 {
-			m.lineOff = max(m.lineOff-wheelStep, 0)
-			return
-		}
 		dir = -1
 	case tea.MouseWheelDown:
-		if hi := m.maxLineOff(); m.lineOff < hi {
-			m.lineOff = min(m.lineOff+wheelStep, hi)
-			return
-		}
 		dir = 1
 	default:
+		return
+	}
+	if m.scrollRow(dir * wheelStep) {
 		return
 	}
 	if len(m.rows) == 0 {
@@ -794,29 +754,18 @@ func (r row) fold() *bool {
 	return nil
 }
 
-// currentFold is the cursor row's [row.fold], or nil.
-func (m *Model) currentFold() *bool {
-	if r, ok := m.current(); ok {
-		return r.fold()
-	}
-	return nil
-}
-
-// toggle opens or closes the record or node under the cursor.
-func (m *Model) toggle() {
-	if open := m.currentFold(); open != nil {
-		*open = !*open
-		m.follow, m.dirty = false, true
-	}
-}
-
-// open opens the closed row under the cursor; it reports whether it did.
-func (m *Model) open() bool {
-	open := m.currentFold()
-	if open == nil || *open {
+// setFold opens or closes the row under the cursor; it reports whether that
+// changed the row.
+func (m *Model) setFold(open bool) bool {
+	r, ok := m.current()
+	if !ok {
 		return false
 	}
-	*open = true
+	fold := r.fold()
+	if fold == nil || *fold == open {
+		return false
+	}
+	*fold = open
 	m.follow, m.dirty = false, true
 	return true
 }
@@ -824,14 +773,8 @@ func (m *Model) open() bool {
 // closeOrParent closes the open row under the cursor, else jumps to its
 // parent.
 func (m *Model) closeOrParent() {
-	r, ok := m.current()
-	if !ok {
-		return
-	}
-	if open := r.fold(); open != nil && *open {
-		*open = false
-		m.follow, m.dirty = false, true
-	} else if r.parent > 0 {
+	r, _ := m.current()
+	if !m.setFold(false) && r.parent > 0 {
 		m.follow = false
 		m.cursor -= r.parent
 		m.offset = min(m.offset, m.cursor)
@@ -910,17 +853,12 @@ func (m *Model) addEntry(e *Entry) {
 	if e.Divider == "" {
 		m.records++
 	}
-	if !m.dirty {
-		if e.Divider != "" {
-			// Defer rendering the divider until a matching record follows it.
-			m.dirty = true
-		} else if m.visible(e) {
-			if m.pendingDivider != nil {
-				m.dirty = true
-			} else {
-				m.rows = m.appendEntryRows(m.rows, e)
-			}
-		}
+	switch {
+	case m.dirty:
+	case e.Divider != "", m.pendingDivider != nil && m.visible(e):
+		m.dirty = true // rebuild draws a divider once a matching record follows it
+	case m.visible(e):
+		m.rows = m.appendEntryRows(m.rows, e)
 	}
 	if len(m.entries) <= MaxEntries {
 		return
@@ -939,20 +877,15 @@ func (m *Model) addEntry(e *Entry) {
 	if m.dirty {
 		return
 	}
-	n := 0
-	for n < len(m.rows) && m.rows[n].entry == old {
-		n++
-	}
 	// Never strand a leading orphaned divider after dropping the oldest record.
-	for n < len(m.rows) && m.rows[n].kind == rowDivider {
+	n := 0
+	for n < len(m.rows) && (m.rows[n].entry == old || m.rows[n].kind == rowDivider) {
 		n++
 	}
-	if n > 0 {
-		clear(m.rows[:n])
-		m.rows = m.rows[n:]
-		m.cursor -= n
-		m.offset -= n
-	}
+	clear(m.rows[:n])
+	m.rows = m.rows[n:]
+	m.cursor -= n
+	m.offset -= n
 }
 
 func (m *Model) activeFilter() record.Filter {
@@ -1052,13 +985,7 @@ func (m *Model) relocateAnchor(at anchor) int {
 	if last >= 0 {
 		return last
 	}
-	// 2. Same entry's header row.
-	for i, r := range m.rows {
-		if r.entry == at.entry && r.kind == rowHeader {
-			return i
-		}
-	}
-	// 3. Nearest surviving header at or after anchor's chronological position.
+	// 2. The entry's own header, else the nearest surviving one after it.
 	for i, r := range m.rows {
 		if r.kind == rowHeader && m.entryIdx[r.entry] >= at.seq {
 			return i
@@ -1081,29 +1008,23 @@ func (m *Model) settle() {
 	}
 	m.cursor = clamp(m.cursor, 0, max(len(m.rows)-1, 0))
 	m.snapToRecord()
-	h := m.bodyHeight()
 	// From a header the viewport may scroll down through the record's own
 	// rows, leaving the header above the screen; any other row stays on it.
 	if m.cursor < m.offset && (!m.onHeader() || m.offset > m.recordEnd(m.cursor)) {
 		m.offset = m.cursor
 	}
 	m.settleLine()
+	last := len(m.rows) - 1
 	if !m.wrap {
-		if m.cursor >= m.offset+h {
-			m.offset = m.cursor - h + 1
-		}
-		m.offset = clamp(m.offset, 0, max(len(m.rows)-h, 0))
-		return
+		last = len(m.rows) - m.bodyHeight() // no blank space below the last row
 	}
-	// Under soft-wrap, the offset is the earliest row at or after m.offset from
-	// which the wrapped lines through m.cursor fit inside h physical lines.
-	// Walking back from the cursor wraps at most a screenful of rows, however
-	// far the cursor jumped.
-	m.offset = clamp(m.offset, 0, max(len(m.rows)-1, 0))
-	if m.offset >= m.cursor {
-		return
+	m.offset = clamp(m.offset, 0, max(last, 0))
+	// The offset is the earliest row at or after m.offset from which the lines
+	// through m.cursor fit in the body. Walking back from the cursor wraps at
+	// most a screenful of rows, however far the cursor jumped.
+	if m.offset < m.cursor {
+		m.offset = m.fitting(m.cursor, -1, m.offset)
 	}
-	m.offset = m.fitting(m.cursor, -1, m.offset)
 }
 
 // settleLine keeps lineOff on the logical cursor row (identified by rowID so
@@ -1128,9 +1049,17 @@ func (m *Model) settleLine() {
 	m.lineOff = clamp(m.lineOff, 0, hi)
 }
 
+// lineCount is how many screen lines row i takes: one unless soft-wrapped.
+func (m *Model) lineCount(i int) int {
+	if !m.wrap || m.width <= 0 {
+		return 1
+	}
+	return len(m.wrappedLines(i))
+}
+
 // tall reports whether row i wraps to more lines than the body holds.
 func (m *Model) tall(i int) bool {
-	return m.wrap && len(m.wrappedLines(i)) > m.bodyHeight()
+	return m.lineCount(i) > m.bodyHeight()
 }
 
 // maxLineOff is the last valid lineOff for the cursor row while it is on screen.
@@ -1141,17 +1070,25 @@ func (m *Model) maxLineOff() int {
 	return m.maxLineOffAt(m.cursor)
 }
 
+// scrollRow moves lineOff by delta lines within the cursor row; it reports
+// whether any line was left that way.
+func (m *Model) scrollRow(delta int) bool {
+	before := m.lineOff
+	m.lineOff = max(before+delta, 0)
+	if delta > 0 { // measuring the row renders it, which moving up can skip
+		m.lineOff = min(m.lineOff, m.maxLineOff())
+	}
+	return m.lineOff != before
+}
+
 // fitting walks from row from by step (-1 up, +1 down) to at most row bound
-// and returns the farthest row whose wrapped lines, counted from row from,
-// fit in the body; from alone always fits.
+// and returns the farthest row whose lines, counted from row from, fit in the
+// body; from alone always fits.
 func (m *Model) fitting(from, step, bound int) int {
 	h := m.bodyHeight()
-	if !m.wrap || m.width <= 0 {
-		return clamp(from+step*(h-1), min(from, bound), max(from, bound))
-	}
-	at, lines := from, len(m.wrappedLines(from))
+	at, lines := from, m.lineCount(from)
 	for (bound-at)*step > 0 {
-		next := len(m.wrappedLines(at + step))
+		next := m.lineCount(at + step)
 		if lines+next > h {
 			break
 		}
@@ -1162,23 +1099,12 @@ func (m *Model) fitting(from, step, bound int) int {
 }
 
 func (m *Model) bodyHeight() int {
-	h := m.height - 1 // bottom status bar
-	if m.filtering {
-		h--
-	}
-	if m.layering {
-		h--
-	}
-	if m.showHelp {
-		h--
-	}
-	return max(h, 1)
+	bars := lo.Count([]bool{m.filtering, m.layering, m.showHelp}, true)
+	return max(m.height-1-bars, 1) // one line for the status bar
 }
 
+// appendEntryRows appends the rows of e, which is a record, never a divider.
 func (m *Model) appendEntryRows(rows []row, e *Entry) []row {
-	if e.Divider != "" {
-		return append(rows, row{kind: rowDivider, entry: e, text: e.Divider, index: -1})
-	}
 	headerIdx := len(rows)
 	rows = append(rows, row{kind: rowHeader, entry: e, index: -1})
 	if !e.Open {
@@ -1220,7 +1146,7 @@ func (m *Model) appendEntryRows(rows []row, e *Entry) []row {
 		rows = append(rows, r)
 		if s.Open {
 			for _, line := range s.Children {
-				rows = append(rows, child(rowStackLine, line.Literal, labelIdx))
+				rows = append(rows, child(rowStackLine, line.Raw, labelIdx))
 			}
 		}
 	}
@@ -1286,18 +1212,14 @@ func (e *Entry) preview() string {
 	return e.previewText
 }
 
-// stackNode is the stack trace as one closed node whose children are its
-// lines.
+// stackNode is the stack trace as one closed node whose children are its raw
+// lines; appendEntryRows makes them terminal-safe.
 func (e *Entry) stackNode() *tree.Node {
 	if e.stack == nil && e.Rec.Stack != "" {
-		s := &tree.Node{Key: "Stack Trace", Kind: tree.Array}
+		e.stack = &tree.Node{Kind: tree.Array}
 		for line := range strings.SplitSeq(strings.TrimRight(e.Rec.Stack, "\n"), "\n") {
-			s.Children = append(s.Children, &tree.Node{
-				Kind:    tree.Scalar,
-				Literal: termsafe.Line(strings.TrimSuffix(line, "\r")),
-			})
+			e.stack.Children = append(e.stack.Children, &tree.Node{Kind: tree.Scalar, Raw: line})
 		}
-		e.stack = s
 	}
 	return e.stack
 }
@@ -1320,26 +1242,10 @@ func (e *Entry) setOpenAll(open bool) {
 	}
 }
 
-func (e *Entry) fullyOpen() bool {
-	if t := e.tree(); t != nil && !allOpen(t) {
-		return false
-	}
-	if s := e.stackNode(); s != nil && !s.Open {
-		return false
-	}
-	return true
-}
+func (e *Entry) fullyOpen() bool { return allOpen(e.tree()) && allOpen(e.stackNode()) }
 
 func allOpen(n *tree.Node) bool {
-	if n.Foldable() && !n.Open {
-		return false
-	}
-	for _, c := range n.Children {
-		if !allOpen(c) {
-			return false
-		}
-	}
-	return true
+	return n == nil || (n.Open || !n.Foldable()) && lo.EveryBy(n.Children, allOpen)
 }
 
 func (e *Entry) search() string {
@@ -1351,48 +1257,31 @@ func (e *Entry) search() string {
 
 // View implements tea.Model.
 func (m *Model) View() tea.View {
-	var b strings.Builder
-	h := m.bodyHeight()
-	used := 0
+	var lines []string
 	if len(m.rows) == 0 {
-		b.WriteString(m.truncate(dimStyle.Render(termsafe.Line(m.emptyText()))))
-		b.WriteByte('\n')
-		used = 1
-	} else {
-		for i := m.offset; i < len(m.rows) && used < h; i++ {
-			lines := m.wrappedLines(i)
-			if i == m.cursor {
-				lines = lines[min(m.lineOff, len(lines)):]
-			}
-			for _, line := range lines {
-				if used >= h {
-					break
-				}
-				b.WriteString(line)
-				b.WriteByte('\n')
-				used++
-			}
+		lines = append(lines, m.truncate(dimStyle.Render(termsafe.Line(m.emptyText()))))
+	}
+	h := m.bodyHeight()
+	for i := m.offset; i < len(m.rows) && len(lines) < h; i++ {
+		wrapped := m.wrappedLines(i)
+		if i == m.cursor {
+			wrapped = wrapped[min(m.lineOff, len(wrapped)):]
 		}
+		lines = append(lines, wrapped...)
 	}
-	for used < h {
-		b.WriteByte('\n')
-		used++
-	}
+	lines = append(lines, make([]string, h)...)[:h] // pad or cut to the body
 	if m.layering {
-		b.WriteString(m.truncate(m.layerBarView()))
-		b.WriteByte('\n')
+		lines = append(lines, m.truncate(m.layerBarView()))
 	}
 	if m.filtering {
-		b.WriteString(m.truncate(m.filter.View()))
-		b.WriteByte('\n')
+		lines = append(lines, m.truncate(m.filter.View()))
 	}
 	if m.showHelp {
-		b.WriteString(m.truncate(dimStyle.Render(helpLine)))
-		b.WriteByte('\n')
+		lines = append(lines, m.truncate(dimStyle.Render(helpLine)))
 	}
-	b.WriteString(statusStyle.Width(m.width).Render(m.truncate(m.statusText())))
+	lines = append(lines, statusStyle.Width(m.width).Render(m.truncate(m.statusText())))
 
-	v := tea.NewView(b.String())
+	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
@@ -1412,7 +1301,7 @@ func (m *Model) wrappedLines(i int) []string {
 	if !m.wrap || m.width <= 0 {
 		return []string{m.truncate(s)}
 	}
-	if i == m.cursor && m.cursorWrap.wrap && m.cursorWrap.width == m.width && m.cursorWrap.in == s {
+	if i == m.cursor && m.cursorWrap.width == m.width && m.cursorWrap.in == s {
 		return m.cursorWrap.out
 	}
 	// TODO(P3, strata): continuation lines start at column 0 with no gutter,
@@ -1425,7 +1314,7 @@ func (m *Model) wrappedLines(i int) []string {
 		parts[idx] = m.truncate(p)
 	}
 	if i == m.cursor {
-		m.cursorWrap = wrapMemo{in: s, width: m.width, wrap: true, out: parts}
+		m.cursorWrap = wrapMemo{in: s, width: m.width, out: parts}
 	}
 	return parts
 }
@@ -1485,52 +1374,32 @@ func (m *Model) emptyText() string {
 }
 
 func (m *Model) statusText() string {
-	parts := make([]string, 0, 10)
-	if m.notice != "" {
-		parts = append(parts, m.notice)
-	}
-	if m.selAnchor != nil {
-		parts = append(parts, fmt.Sprintf("%d selected", len(m.selection())))
-	}
-	if hi := m.maxLineOff(); hi > 0 {
-		h := m.bodyHeight()
-		parts = append(parts, fmt.Sprintf("line %d-%d/%d", m.lineOff+1, m.lineOff+h, hi+h))
-	}
-	parts = append(parts, termsafe.Line(m.stateText()), fmt.Sprintf("%d records", m.records))
-	if m.dropped > 0 {
-		parts = append(parts, fmt.Sprintf("dropped %d", m.dropped))
-	}
-	if m.malformed > 0 {
-		parts = append(parts, fmt.Sprintf("malformed %d", m.malformed))
-	}
-	parts = append(parts, "≥"+record.Levels[m.level].Name)
-	if len(m.layers) > 0 {
-		names := slices.Sorted(maps.Keys(m.layers))
-		parts = append(parts, "layers:"+strings.Join(names, ","))
-	}
-	if m.query != "" && !m.filtering {
-		parts = append(parts, "/"+termsafe.Line(m.query))
-	}
-	if m.wrap {
-		parts = append(parts, "wrap")
-	}
-	if m.openAll {
-		parts = append(parts, "expanded")
-	}
-	if m.follow && !m.replay {
-		parts = append(parts, "following")
-	}
-	if cur, ok := m.current(); ok && cur.entry.Divider == "" {
-		if caller := cur.entry.Rec.Caller(); caller != "" {
-			parts = append(parts, caller)
+	var parts []string
+	add := func(show bool, part string) {
+		if show {
+			parts = append(parts, part)
 		}
 	}
-	if m.warning != "" {
-		parts = append(parts, m.warning)
+	add(m.notice != "", m.notice)
+	add(m.selAnchor != nil, fmt.Sprintf("%d selected", len(m.selection())))
+	hi, h := m.maxLineOff(), m.bodyHeight()
+	add(hi > 0, fmt.Sprintf("line %d-%d/%d", m.lineOff+1, m.lineOff+h, hi+h))
+	add(true, termsafe.Line(m.stateText()))
+	add(true, fmt.Sprintf("%d records", m.records))
+	add(m.dropped > 0, fmt.Sprintf("dropped %d", m.dropped))
+	add(m.malformed > 0, fmt.Sprintf("malformed %d", m.malformed))
+	add(true, "≥"+record.Levels[m.level].Name)
+	add(len(m.layers) > 0, "layers:"+strings.Join(slices.Sorted(maps.Keys(m.layers)), ","))
+	add(m.query != "" && !m.filtering, "/"+termsafe.Line(m.query))
+	add(m.wrap, "wrap")
+	add(m.openAll, "expanded")
+	add(m.follow && !m.replay, "following")
+	if cur, ok := m.current(); ok {
+		caller := cur.entry.Rec.Caller()
+		add(caller != "", caller)
 	}
-	if !m.showHelp {
-		parts = append(parts, "? help")
-	}
+	add(m.warning != "", m.warning)
+	add(!m.showHelp, "? help")
 	return " " + strings.Join(parts, " · ") + " "
 }
 

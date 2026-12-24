@@ -11,14 +11,10 @@ tmp=$(mktemp -d)
 demo=""
 viewer=""
 cleanup() {
-  if [ -n "$viewer" ]; then
-    kill "$viewer" 2>/dev/null || true
-    wait "$viewer" 2>/dev/null || true
-  fi
-  if [ -n "$demo" ]; then
-    kill "$demo" 2>/dev/null || true
-    wait "$demo" 2>/dev/null || true
-  fi
+  for pid in $viewer $demo; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -35,6 +31,7 @@ fail() {
 }
 
 go build -o "$tmp/strata" .
+if "$tmp/strata" --once "$tmp/none" 2>/dev/null; then fail "a missing target exited 0"; fi
 
 (cd ../../packages/stratalog &&
   exec dart run --enable-vm-service=0 --write-service-info="$tmp/info.json" \

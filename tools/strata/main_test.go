@@ -18,10 +18,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
-	"github.com/coder/websocket"
-
+	"github.com/esenmx/stratalog/tools/strata/internal/vmtest"
 	"github.com/esenmx/stratalog/tools/strata/record"
 	"github.com/esenmx/stratalog/tools/strata/vmservice"
 )
@@ -74,6 +74,17 @@ func TestParseCLIPermutationAndModes(t *testing.T) {
 	}
 }
 
+// runOK runs strata with args, fails the test on any error, and returns its stdout.
+func runOK(t *testing.T, env runEnv, args ...string) string {
+	t.Helper()
+	var out bytes.Buffer
+	env.stdout = &out
+	if err := env.run(t.Context(), args); err != nil {
+		t.Fatalf("run %q: %v", args, err)
+	}
+	return out.String()
+}
+
 func TestOnceJSONAndReplayFiltering(t *testing.T) {
 	srv := fakeVMServer(t, []map[string]any{
 		{
@@ -93,32 +104,22 @@ func TestOnceJSONAndReplayFiltering(t *testing.T) {
 			"message": "insert failed",
 			"error":   "SqliteException(787): FOREIGN KEY constraint failed",
 		},
-	}, false)
+	}, vmtest.Close)
 
-	var jsonBuf, errBuf bytes.Buffer
-	env := runEnv{stdout: &jsonBuf, stderr: &errBuf, isTTY: false}
 	// Flags intentionally placed AFTER target to verify end-to-end arg permutation.
-	if err := env.run(t.Context(), []string{srv, "--once", "--json"}); err != nil {
-		t.Fatalf("run --once --json: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(jsonBuf.String()), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("got %d JSON lines, want 3:\n%s", len(lines), jsonBuf.String())
+	jsonOut := runOK(t, runEnv{}, srv, "--once", "--json")
+	if lines := strings.Split(strings.TrimSpace(jsonOut), "\n"); len(lines) != 3 {
+		t.Fatalf("got %d JSON lines, want 3:\n%s", len(lines), jsonOut)
 	}
 
 	// Save capture to .jsonl (plus one malformed line) and replay with filters.
 	capture := filepath.Join(t.TempDir(), "capture.jsonl")
-	raw := jsonBuf.String() + "{malformed\n"
-	if err := os.WriteFile(capture, []byte(raw), 0o600); err != nil {
+	if err := os.WriteFile(capture, []byte(jsonOut+"{malformed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	var plainBuf, replayErr bytes.Buffer
-	replayEnv := runEnv{stdout: &plainBuf, stderr: &replayErr, isTTY: false}
-	if err := replayEnv.run(t.Context(), []string{capture, "-l", "info"}); err != nil {
-		t.Fatalf("replay .jsonl: %v", err)
-	}
-	out := plainBuf.String()
+	var replayErr bytes.Buffer
+	out := runOK(t, runEnv{stderr: &replayErr}, capture, "-l", "info")
 	if strings.Contains(out, "cart tick") {
 		t.Errorf("trace record leaked past -l info:\n%s", out)
 	}
@@ -129,178 +130,93 @@ func TestOnceJSONAndReplayFiltering(t *testing.T) {
 		t.Errorf("stderr = %q, want malformed notice", replayErr.String())
 	}
 
-	// Replay from stdin "-" with -L Storage and -g foreign.
-	plainBuf.Reset()
-	stdinEnv := runEnv{
-		stdin:  strings.NewReader(jsonBuf.String()),
-		stdout: &plainBuf,
-		stderr: io.Discard,
-		isTTY:  true, // --plain forces CLI even on TTY
-	}
-	if err := stdinEnv.run(t.Context(), []string{"-", "--plain", "-L", "storage", "-g", "foreign"}); err != nil {
-		t.Fatalf("stdin replay: %v", err)
-	}
-	if got := strings.TrimSpace(plainBuf.String()); !strings.Contains(got, "insert failed") || strings.Contains(got, "GET /users/42") {
+	// Replay from stdin "-" with -L storage and -g Foreign; --plain forces CLI even on a TTY.
+	got := runOK(t, runEnv{stdin: strings.NewReader(jsonOut), isTTY: true}, "-", "--plain", "-L", "storage", "-g", "Foreign")
+	if !strings.Contains(got, "insert failed") || strings.Contains(got, "GET /users/42") {
 		t.Errorf("stdin filtered output = %q", got)
 	}
 }
 
-func TestWaitPollsUntilTargetFileAppears(t *testing.T) {
-	srv := fakeVMServer(t, []map[string]any{
-		{
-			"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z",
-			"level": "info", "severity": 200, "layer": "App",
-			"message": "booted after wait",
-		},
-	}, false)
+func TestWaitPollsUntilTheTargetAnswers(t *testing.T) {
+	srv := fakeVMServer(t, []map[string]any{wire(1, "booted after wait")}, vmtest.Close)
+	for name, before := range map[string]string{
+		"target file appears":               "",
+		"target resolves but does not dial": deadWS(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			targetFile := filepath.Join(t.TempDir(), ".flutter.vmservice")
+			if before != "" {
+				if err := os.WriteFile(targetFile, []byte(before+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.AfterFunc(30*time.Millisecond, func() { _ = os.WriteFile(targetFile, []byte(srv+"\n"), 0o600) })
 
-	targetFile := filepath.Join(t.TempDir(), ".flutter.vmservice")
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		_ = os.WriteFile(targetFile, []byte(srv+"\n"), 0o600)
-	}()
-
-	var out bytes.Buffer
-	env := runEnv{stdout: &out, stderr: io.Discard, poll: 10 * time.Millisecond}
-	if err := env.run(t.Context(), []string{"--wait", "--once", targetFile}); err != nil {
-		t.Fatalf("run --wait --once: %v", err)
-	}
-	if !strings.Contains(out.String(), "booted after wait") {
-		t.Errorf("out = %q, want 'booted after wait'", out.String())
+			if out := runOK(t, runEnv{poll: 10 * time.Millisecond}, "--wait", "--once", targetFile); !strings.Contains(out, "booted after wait") {
+				t.Errorf("out = %q, want 'booted after wait'", out)
+			}
+		})
 	}
 }
 
-type epipeAfterOneWriter struct {
+// failAfterOneWriter fails every write but the first with err.
+type failAfterOneWriter struct {
+	err   error
 	calls atomic.Int32
 }
 
-func (w *epipeAfterOneWriter) Write(p []byte) (int, error) {
+func (w *failAfterOneWriter) Write(p []byte) (int, error) {
 	if w.calls.Add(1) > 1 {
-		return 0, syscall.EPIPE
+		return 0, w.err
 	}
 	return len(p), nil
 }
 
-func TestStreamBrokenPipeCancelsCleanly(t *testing.T) {
-	srv := fakeVMServer(t, []map[string]any{
-		{"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": "one"},
-		{"v": 1, "seq": 2, "time": "2026-04-14T06:04:06Z", "level": "info", "severity": 200, "layer": "App", "message": "two"},
-	}, true /* keepOpen */)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-
-	env := runEnv{stdout: &epipeAfterOneWriter{}, stderr: io.Discard}
-	if err := env.run(ctx, []string{"--plain", srv}); err != nil {
-		t.Fatalf("broken pipe returned error %v, want nil", err)
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatal("broken pipe hung until context deadline instead of canceling stream")
-	}
+// wire is one info record as the app posts it.
+func wire(seq int, msg string) map[string]any {
+	return map[string]any{"v": 1, "seq": seq, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": msg}
 }
 
-func fakeVMServer(t *testing.T, history []map[string]any, keepOpen bool) string {
+// fakeVMServer serves one isolate, whose connection carries on as end says after the history reply.
+func fakeVMServer(t *testing.T, history []map[string]any, end vmtest.End) string {
 	t.Helper()
-	return fakeVMServerHidingHistory(t, history, keepOpen, 0)
+	return fakeVMServerHidingHistory(t, history, end, 0)
 }
 
 // fakeVMServerHidingHistory is fakeVMServer whose isolate registers the
 // history extension only from its getIsolate call number hiddenFor+1 on;
 // negative hides it for good.
-func fakeVMServerHidingHistory(t *testing.T, history []map[string]any, keepOpen bool, hiddenFor int32) string {
+func fakeVMServerHidingHistory(t *testing.T, history []map[string]any, end vmtest.End, hiddenFor int32) string {
 	t.Helper()
 	var inspected atomic.Int32
-	return serveVM(t, func(req vmReq) (map[string]any, vmEnd) {
-		switch req.method {
+	return vmtest.Serve(t, func(c vmtest.Call) vmtest.End {
+		switch c.Method {
 		case "streamListen":
-			return result(map[string]any{"type": "Success"}), vmKeep
+			return c.Reply(map[string]any{"type": "Success"})
 		case "getVM":
-			return result(mainVM), vmKeep
+			return c.Reply(mainVM)
 		case "getIsolate":
 			rpcs := []string{}
 			if n := inspected.Add(1); hiddenFor >= 0 && n > hiddenFor {
 				rpcs = append(rpcs, vmservice.HistoryExtension)
 			}
-			return result(map[string]any{"extensionRPCs": rpcs}), vmKeep
+			return c.Reply(map[string]any{"extensionRPCs": rpcs})
 		case vmservice.HistoryExtension:
-			end := vmClose
-			if keepOpen {
-				end = vmKeep
-			}
-			return result(map[string]any{"records": history}), end
+			c.Reply(map[string]any{"records": history})
+			return end
 		}
-		return nil, vmKeep
+		return vmtest.Keep
 	})
 }
 
-// vmEnd is how a fake VM service carries on after answering a request.
-type vmEnd int
-
-const (
-	vmKeep  vmEnd = iota
-	vmClose       // close with a normal WebSocket closure
-	vmDrop        // reset the connection with no close frame
-)
-
-// vmReq is one JSON-RPC request a fake VM service received.
-type vmReq struct{ method, isolate string }
-
 var mainVM = map[string]any{"startTime": 1000, "pid": 42, "isolates": []map[string]any{{"id": "isolates/1", "name": "main"}}}
-
-func result(v any) map[string]any { return map[string]any{"result": v} }
 
 // twoIsolates is a getVM reply listing main and a second isolate named name.
 func twoIsolates(name string) map[string]any {
-	return result(map[string]any{"startTime": 1000, "isolates": []map[string]any{
+	return map[string]any{"startTime": 1000, "isolates": []map[string]any{
 		{"id": "isolates/1", "name": "main"},
 		{"id": "isolates/2", "name": name},
-	}})
-}
-
-// serveVM serves a fake VM service over WebSocket JSON-RPC: handle answers
-// each request with a message holding "result" or "error" (nil sends
-// nothing), then says whether the connection stays, closes or drops.
-func serveVM(t *testing.T, handle func(vmReq) (map[string]any, vmEnd)) string {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.CloseNow() }()
-		ctx := r.Context()
-		for {
-			_, raw, err := conn.Read(ctx)
-			if err != nil {
-				return
-			}
-			var req struct {
-				ID     string `json:"id"`
-				Method string `json:"method"`
-				Params struct {
-					IsolateID string `json:"isolateId"`
-				} `json:"params"`
-			}
-			if json.Unmarshal(raw, &req) != nil {
-				continue
-			}
-			msg, end := handle(vmReq{req.Method, req.Params.IsolateID})
-			if msg != nil {
-				msg["jsonrpc"], msg["id"] = "2.0", req.ID
-				b, _ := json.Marshal(msg)
-				_ = conn.Write(ctx, websocket.MessageText, b)
-			}
-			switch end {
-			case vmClose:
-				_ = conn.Close(websocket.StatusNormalClosure, "done")
-				return
-			case vmDrop:
-				return
-			}
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL
+	}}
 }
 
 func TestWaitInterruptedExitsCleanlyOnlyWhenStreaming(t *testing.T) {
@@ -318,7 +234,7 @@ func TestWaitInterruptedExitsCleanlyOnlyWhenStreaming(t *testing.T) {
 
 func TestOnceInterruptedMidSnapshotOrHistoryPollFails(t *testing.T) {
 	t.Run("during history poll", func(t *testing.T) {
-		srv := fakeVMServerHidingHistory(t, nil, false, -1)
+		srv := fakeVMServerHidingHistory(t, nil, vmtest.Close, -1)
 		ctx, cancel := context.WithCancel(t.Context())
 		time.AfterFunc(15*time.Millisecond, cancel)
 
@@ -330,20 +246,17 @@ func TestOnceInterruptedMidSnapshotOrHistoryPollFails(t *testing.T) {
 
 	t.Run("mid multi-isolate snapshot", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
-		srv := serveVM(t, func(req vmReq) (map[string]any, vmEnd) {
+		srv := vmtest.Serve(t, func(c vmtest.Call) vmtest.End {
 			switch {
-			case req.method == "getVM":
-				return twoIsolates("worker"), vmKeep
-			case req.method == "getIsolate":
-				return result(map[string]any{"extensionRPCs": []string{vmservice.HistoryExtension}}), vmKeep
-			case req.isolate == "isolates/1":
-				return result(map[string]any{"records": []map[string]any{{
-					"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z",
-					"level": "info", "severity": 200, "layer": "App", "message": "partial-ok",
-				}}}), vmKeep
+			case c.Method == "getVM":
+				return c.Reply(twoIsolates("worker"))
+			case c.Method == "getIsolate":
+				return c.Reply(map[string]any{"extensionRPCs": []string{vmservice.HistoryExtension}})
+			case c.Params.IsolateID == "isolates/1":
+				return c.Reply(map[string]any{"records": []map[string]any{wire(1, "partial-ok")}})
 			}
 			cancel()
-			return nil, vmDrop
+			return vmtest.Drop
 		})
 
 		var out bytes.Buffer
@@ -356,35 +269,42 @@ func TestOnceInterruptedMidSnapshotOrHistoryPollFails(t *testing.T) {
 }
 
 func TestStdinReplayStopsOnInterruptWhileProducerIdle(t *testing.T) {
-	pr, pw := io.Pipe()
-	t.Cleanup(func() { _ = pw.Close() })
-	go func() {
-		_, _ = io.WriteString(pw, `{"v":1,"seq":1,"time":"2026-04-14T06:04:05Z","level":"info","severity":200,"layer":"App","message":"first"}`+"\n")
-		// The producer then stays open and silent.
-	}()
+	for mode, wantErr := range map[string]error{
+		"--plain": nil,
+		"--once":  context.Canceled, // it printed only part of its input
+	} {
+		t.Run(mode, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			t.Cleanup(func() { _ = pw.Close() })
+			go func() {
+				_, _ = io.WriteString(pw, `{"v":1,"seq":1,"time":"2026-04-14T06:04:05Z","level":"info","severity":200,"layer":"App","message":"first"}`+"\n")
+				// The producer then stays open and silent.
+			}()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	var out syncBuffer
-	env := runEnv{stdin: pr, stdout: &out, stderr: io.Discard}
-	done := make(chan error, 1)
-	go func() { done <- env.run(ctx, []string{"--plain", "-"}) }()
+			ctx, cancel := context.WithCancel(t.Context())
+			var out syncBuffer
+			env := runEnv{stdin: pr, stdout: &out, stderr: io.Discard}
+			done := make(chan error, 1)
+			go func() { done <- env.run(ctx, []string{mode, "-"}) }()
 
-	deadline := time.After(3 * time.Second)
-	for !strings.Contains(out.String(), "first") {
-		select {
-		case <-deadline:
-			t.Fatal("first record never replayed")
-		case <-time.After(time.Millisecond):
-		}
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Errorf("run after interrupt = %v, want nil", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("stdin replay ignored the interrupt while the producer was idle")
+			deadline := time.After(3 * time.Second)
+			for !strings.Contains(out.String(), "first") {
+				select {
+				case <-deadline:
+					t.Fatal("first record never replayed")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, wantErr) {
+					t.Errorf("run after interrupt = %v, want %v", err, wantErr)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("stdin replay ignored the interrupt while the producer was idle")
+			}
+		})
 	}
 }
 
@@ -420,19 +340,16 @@ func TestReportErrorEscapesEveryLine(t *testing.T) {
 }
 
 func TestOncePrintsReachableIsolatesThenFailsNamingTheMissedOne(t *testing.T) {
-	srv := serveVM(t, func(req vmReq) (map[string]any, vmEnd) {
+	srv := vmtest.Serve(t, func(c vmtest.Call) vmtest.End {
 		switch {
-		case req.method == "getVM":
-			return twoIsolates("drift"), vmKeep
-		case req.method == "getIsolate":
-			return result(map[string]any{"extensionRPCs": []string{vmservice.HistoryExtension}}), vmKeep
-		case req.isolate == "isolates/1":
-			return result(map[string]any{"records": []map[string]any{{
-				"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z",
-				"level": "info", "severity": 200, "layer": "App", "message": "reachable",
-			}}}), vmKeep
+		case c.Method == "getVM":
+			return c.Reply(twoIsolates("drift"))
+		case c.Method == "getIsolate":
+			return c.Reply(map[string]any{"extensionRPCs": []string{vmservice.HistoryExtension}})
+		case c.Params.IsolateID == "isolates/1":
+			return c.Reply(map[string]any{"records": []map[string]any{wire(1, "reachable")}})
 		}
-		return map[string]any{"error": map[string]any{"code": 113, "message": "isolate is paused"}}, vmKeep
+		return c.Fail(113, "isolate is paused")
 	})
 
 	var out bytes.Buffer
@@ -447,10 +364,7 @@ func TestOncePrintsReachableIsolatesThenFailsNamingTheMissedOne(t *testing.T) {
 }
 
 func TestOnceWithoutHistoryExtensionFailsUnlessItAppearsWithinGrace(t *testing.T) {
-	booted := []map[string]any{{
-		"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z",
-		"level": "info", "severity": 200, "layer": "App", "message": "booted",
-	}}
+	booted := []map[string]any{wire(1, "booted")}
 	for name, tc := range map[string]struct {
 		history   []map[string]any
 		hiddenFor int32
@@ -485,7 +399,7 @@ func TestOnceWithoutHistoryExtensionFailsUnlessItAppearsWithinGrace(t *testing.T
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := fakeVMServerHidingHistory(t, tc.history, false, tc.hiddenFor)
+			srv := fakeVMServerHidingHistory(t, tc.history, vmtest.Close, tc.hiddenFor)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 
@@ -517,19 +431,16 @@ var restartHistory = []map[string]any{
 }
 
 func TestJSONStreamPrintsNoRestartDivider(t *testing.T) {
-	srv := fakeVMServer(t, restartHistory, false)
-	var out bytes.Buffer
-	if err := (runEnv{stdout: &out, stderr: io.Discard}).run(t.Context(), []string{"--json", "-l", "info", srv}); err != nil {
-		t.Fatalf("run --json -l info: %v", err)
-	}
-	lines := slices.Collect(strings.Lines(out.String()))
+	srv := fakeVMServer(t, restartHistory, vmtest.Close)
+	out := runOK(t, runEnv{}, "--json", "-l", "info", srv)
+	lines := slices.Collect(strings.Lines(out))
 	for _, line := range lines {
 		if _, err := record.Decode([]byte(line)); err != nil {
 			t.Errorf("stdout line %q is not a record: %v", line, err)
 		}
 	}
 	if len(lines) != 2 {
-		t.Errorf("stdout has %d lines, want the 2 records:\n%s", len(lines), out.String())
+		t.Errorf("stdout has %d lines, want the 2 records:\n%s", len(lines), out)
 	}
 }
 
@@ -543,22 +454,16 @@ func TestReplayKeepsAnUnterminatedLastLineAndLongLines(t *testing.T) {
 		"line over 64 KiB":            {in: line(long) + "\n", want: long},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var out bytes.Buffer
-			env := runEnv{stdin: strings.NewReader(tc.in), stdout: &out, stderr: io.Discard}
-			if err := env.run(t.Context(), []string{"--plain", "-"}); err != nil {
-				t.Fatalf("replay: %v", err)
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Errorf("stdout lacks the record (%d bytes):\n%.200s", out.Len(), out.String())
+			if out := runOK(t, runEnv{stdin: strings.NewReader(tc.in)}, "--plain", "-"); !strings.Contains(out, tc.want) {
+				t.Errorf("stdout lacks the record (%d bytes):\n%.200s", len(out), out)
 			}
 		})
 	}
 }
 
 func TestStdinReplayWithoutStdinIsEmpty(t *testing.T) {
-	var out bytes.Buffer
-	if err := (runEnv{stdout: &out}).run(t.Context(), []string{"--plain", "-"}); err != nil || out.Len() > 0 {
-		t.Errorf("replay of an unset stdin = %v, %q; want nil, nothing", err, out.String())
+	if out := runOK(t, runEnv{}, "--plain", "-"); out != "" {
+		t.Errorf("replay of an unset stdin = %q, want nothing", out)
 	}
 }
 
@@ -571,15 +476,10 @@ func TestMissingTargetWithoutWaitSuggestsWait(t *testing.T) {
 }
 
 func TestPlainStreamMarksRestartWhoseFirstRecordIsFiltered(t *testing.T) {
-	srv := fakeVMServer(t, restartHistory, false)
-
-	var out bytes.Buffer
-	env := runEnv{stdout: &out, stderr: io.Discard}
-	if err := env.run(t.Context(), []string{"--plain", "-l", "info", srv}); err != nil {
-		t.Fatalf("run --plain -l info: %v", err)
-	}
+	srv := fakeVMServer(t, restartHistory, vmtest.Close)
+	out := runOK(t, runEnv{}, "--plain", "-l", "info", srv)
 	var got []string
-	for line := range strings.Lines(out.String()) {
+	for line := range strings.Lines(out) {
 		switch {
 		case strings.Contains(line, "session restarted"):
 			got = append(got, "divider")
@@ -592,53 +492,30 @@ func TestPlainStreamMarksRestartWhoseFirstRecordIsFiltered(t *testing.T) {
 		}
 	}
 	if want := []string{"old", "divider", "new"}; !slices.Equal(got, want) {
-		t.Errorf("plain output = %q, want %q:\n%s", got, want, out.String())
+		t.Errorf("plain output = %q, want %q:\n%s", got, want, out)
 	}
 }
 
-// fakeVMServerDroppingAt serves one history record and resets the connection,
-// with no WebSocket close frame, when the client calls dropAt: on getIsolate
-// before answering it, on the history extension right after answering it.
-func fakeVMServerDroppingAt(t *testing.T, dropAt string) string {
-	t.Helper()
-	return serveVM(t, func(req vmReq) (map[string]any, vmEnd) {
-		switch req.method {
-		case "streamListen":
-			return result(map[string]any{"type": "Success"}), vmKeep
-		case "getVM":
-			return result(mainVM), vmKeep
-		case "getIsolate":
-			if dropAt == req.method {
-				return nil, vmDrop
-			}
-			return result(map[string]any{"extensionRPCs": []string{vmservice.HistoryExtension}}), vmKeep
-		case vmservice.HistoryExtension:
-			end := vmKeep
-			if dropAt == req.method {
-				end = vmDrop
-			}
-			return result(map[string]any{"records": []map[string]any{
-				{"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": "one"},
-			}}), end
-		}
-		return nil, vmKeep
-	})
-}
-
 func TestPlainStreamOnDisconnect(t *testing.T) {
+	afterHistory := fakeVMServer(t, []map[string]any{wire(1, "one")}, vmtest.Drop)
+	onInspect := vmtest.Serve(t, func(c vmtest.Call) vmtest.End {
+		if c.Method == "getIsolate" {
+			return vmtest.Drop
+		}
+		return c.Reply(mainVM)
+	})
 	for name, tc := range map[string]struct {
-		dropAt     string
+		srv        string
 		noStderr   bool
 		wantErr    error
 		wantOut    string
 		wantStderr string
 	}{
-		"target disconnect is a clean exit with a note":                 {dropAt: vmservice.HistoryExtension, wantOut: "one", wantStderr: "strata: target disconnected\n"},
-		"drop before subscribing fails, run's error carries the report": {dropAt: "getIsolate", wantErr: vmservice.ErrClosed},
-		"disconnect without stderr does not panic":                      {dropAt: vmservice.HistoryExtension, noStderr: true, wantOut: "one"},
+		"target disconnect is a clean exit with a note":                 {srv: afterHistory, wantOut: "one", wantStderr: "strata: target disconnected\n"},
+		"drop before subscribing fails, run's error carries the report": {srv: onInspect, wantErr: vmservice.ErrClosed},
+		"disconnect without stderr does not panic":                      {srv: afterHistory, noStderr: true, wantOut: "one"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := fakeVMServerDroppingAt(t, tc.dropAt)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 
@@ -647,8 +524,8 @@ func TestPlainStreamOnDisconnect(t *testing.T) {
 			if tc.noStderr {
 				env.stderr = nil
 			}
-			if err := env.run(ctx, []string{"--plain", srv}); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("run --plain dropped at %s = %v, want %v", tc.dropAt, err, tc.wantErr)
+			if err := env.run(ctx, []string{"--plain", tc.srv}); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("run --plain = %v, want %v", err, tc.wantErr)
 			}
 			if !strings.Contains(out.String(), tc.wantOut) {
 				t.Errorf("stdout = %q, want the record delivered before the drop", out.String())
@@ -668,34 +545,8 @@ func deadWS(t *testing.T) string {
 	return "ws" + strings.TrimPrefix(srv.URL, "http")
 }
 
-func TestWaitRetriesATargetThatResolvesButWontDial(t *testing.T) {
-	srv := fakeVMServer(t, []map[string]any{
-		{"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": "back up"},
-	}, false)
-	targetFile := filepath.Join(t.TempDir(), ".flutter.vmservice")
-	if err := os.WriteFile(targetFile, []byte(deadWS(t)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		_ = os.WriteFile(targetFile, []byte(srv+"\n"), 0o600)
-	}()
-
-	var out bytes.Buffer
-	env := runEnv{stdout: &out, stderr: io.Discard, poll: 10 * time.Millisecond}
-	if err := env.run(t.Context(), []string{"--wait", "--once", targetFile}); err != nil {
-		t.Fatalf("run --wait --once: %v", err)
-	}
-	if !strings.Contains(out.String(), "back up") {
-		t.Errorf("out = %q, want 'back up'", out.String())
-	}
-}
-
-func TestBrokenPipeEndsSnapshotAndReplayCleanly(t *testing.T) {
-	history := []map[string]any{
-		{"v": 1, "seq": 1, "time": "2026-04-14T06:04:05Z", "level": "info", "severity": 200, "layer": "App", "message": "one"},
-		{"v": 1, "seq": 2, "time": "2026-04-14T06:04:06Z", "level": "info", "severity": 200, "layer": "App", "message": "two"},
-	}
+func TestOnlyABrokenPipeIsACleanWriteError(t *testing.T) {
+	history := []map[string]any{wire(1, "one"), wire(2, "two")}
 	capture := filepath.Join(t.TempDir(), "capture.jsonl")
 	var lines []byte
 	for _, rec := range history {
@@ -706,15 +557,30 @@ func TestBrokenPipeEndsSnapshotAndReplayCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, args := range map[string][]string{
-		"--once snapshot": {"--once", fakeVMServer(t, history, false)},
+		"live stream":     {fakeVMServer(t, history, vmtest.Keep)},
+		"--once snapshot": {"--once", fakeVMServer(t, history, vmtest.Close)},
 		"replay":          {capture},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := runEnv{stdout: &epipeAfterOneWriter{}, stderr: io.Discard}
-			if err := env.run(t.Context(), append([]string{"--plain"}, args...)); err != nil {
-				t.Errorf("broken pipe returned %v, want nil", err)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			args := append([]string{"--plain"}, args...)
+			// A stream that hangs until the deadline returns nil too, hence ctx.Err.
+			if err := (runEnv{stdout: &failAfterOneWriter{err: syscall.EPIPE}}).run(ctx, args); err != nil || ctx.Err() != nil {
+				t.Errorf("broken pipe returned %v (ctx %v), want nil before the deadline", err, ctx.Err())
+			}
+			// A full disk cut the capture short: exit 0 would pass it off as complete.
+			if err := (runEnv{stdout: &failAfterOneWriter{err: syscall.ENOSPC}}).run(ctx, args); !errors.Is(err, syscall.ENOSPC) {
+				t.Errorf("full disk returned %v, want ENOSPC", err)
 			}
 		})
+	}
+}
+
+func TestReplayFailsOnAReadError(t *testing.T) {
+	env := runEnv{stdin: iotest.ErrReader(syscall.EIO), stdout: io.Discard}
+	if err := env.run(t.Context(), []string{"--plain", "-"}); !errors.Is(err, syscall.EIO) {
+		t.Errorf("replay of an unreadable stdin = %v, want EIO", err)
 	}
 }
 

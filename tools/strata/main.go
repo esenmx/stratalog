@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 
 	"github.com/esenmx/stratalog/tools/strata/record"
@@ -57,11 +58,12 @@ type cliConfig struct {
 // runEnv is one run's I/O and timing; [runEnv.run] gives each zero field
 // its default.
 type runEnv struct {
-	stdin  io.Reader // nil: empty
-	stdout io.Writer
-	stderr io.Writer // nil: discarded
-	isTTY  bool
-	poll   time.Duration // zero: [pollInterval]
+	stdin   io.Reader // nil: empty
+	stdout  io.Writer
+	stderr  io.Writer // nil: discarded
+	isTTY   bool
+	teaOpts []tea.ProgramOption // nil: the TUI runs on the process's terminal
+	poll    time.Duration       // zero: [pollInterval]
 	// historyGrace bounds how long --wait --once polls for an isolate to
 	// register the history extension; zero means [vmservice.HistoryTimeout].
 	historyGrace time.Duration
@@ -429,10 +431,7 @@ func (e runEnv) replayReader(ctx context.Context, r io.Reader, cfg cliConfig) er
 
 func writeRecord(w io.Writer, r record.Record, mode outputMode) error {
 	if mode == modeJSON {
-		var buf bytes.Buffer
-		buf.Write(r.JSON())
-		buf.WriteByte('\n')
-		_, err := w.Write(buf.Bytes())
+		_, err := w.Write(append(r.JSON(), '\n'))
 		return err
 	}
 	_, err := fmt.Fprintln(w, r.Plain())

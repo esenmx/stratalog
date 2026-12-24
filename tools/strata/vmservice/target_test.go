@@ -36,7 +36,7 @@ func TestResolveTarget(t *testing.T) {
 		},
 		"jsonl file by extension": {
 			filename: "capture.jsonl",
-			file:     `{"v":1,"seq":1,"time":"2026-01-02T03:04:05Z","level":"info","layer":"App","message":"hi"}` + "\n",
+			file:     "{truncated\n", // the extension alone decides, damaged or not
 			wantKind: TargetJSONL,
 		},
 		"jsonl file auto-detected by record schema": {
