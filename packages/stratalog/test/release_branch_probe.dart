@@ -1,5 +1,5 @@
 // Subprocess probe for release_console_writer_test.dart. Run with
-// `dart -Ddart.vm.product=true run test/release_branch_probe.dart` so
+// `dart -Ddart.vm.product=true test/release_branch_probe.dart` so
 // configureLogging() takes its real release branch (bootstrap.dart).
 // Communicates with the parent test via stdout key=value lines; the logged
 // record itself lands on stdout too, as one intact JSON line.
@@ -16,7 +16,8 @@ void main() {
   final writer = Chirp.root.writers.single;
 
   // ~850-char body — under the default ElisionConfig budget of 1024 (passes
-  // verbatim), whole record over Android's 924-char print chunk.
+  // verbatim), whole record over Android's 924-char print chunk. `avatar` is
+  // over the budget and must elide.
   final body = '{${List.generate(40, (i) => '"f$i":"${'v' * 12}"').join(',')}}';
 
   // A print()-backed writer would emit through the zone; the stdout sink
@@ -25,7 +26,7 @@ void main() {
   runZoned(
     () => Chirp.info(
       'probe',
-      data: {'status': 200, 'url': '/api/v1/orders', 'body': body},
+      data: {'status': 200, 'avatar': 'A' * 2000, 'body': body},
     ),
     zoneSpecification: ZoneSpecification(
       print: (self, parent, zone, line) => zonePrints.add(line),
@@ -39,4 +40,9 @@ void main() {
     print('maxChunkLength=${w.maxChunkLength}');
   }
   print('zonePrintCount=${zonePrints.length}');
+
+  final formatter = StructuredLogFormatter();
+  configureLogging(releaseFormatter: formatter, elision: null);
+  final custom = Chirp.root.writers.single as PrintConsoleWriter;
+  print('releaseFormatterUsed=${identical(custom.formatter, formatter)}');
 }

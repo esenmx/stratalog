@@ -18,40 +18,33 @@ import 'package:test/test.dart';
 /// the default print() writer would have torn it.
 const int androidPrintChunkLength = 1024 - 100;
 
-String _dartExecutable() {
-  final exec = Platform.resolvedExecutable;
-  if (exec.endsWith('flutter_tester') || exec.endsWith('flutter_tester.exe')) {
-    if (Platform.environment['FLUTTER_ROOT'] case final root?
-        when root.isNotEmpty) {
-      final suffix = Platform.isWindows ? '.bat' : '';
-      return '$root/bin/dart$suffix';
-    }
-    final sep = Platform.pathSeparator;
-    final cacheIdx = exec.indexOf('${sep}bin${sep}cache$sep');
-    if (cacheIdx != -1) {
-      final root = exec.substring(0, cacheIdx);
-      final suffix = Platform.isWindows ? '.bat' : '';
-      return '$root${sep}bin${sep}dart$suffix';
-    }
-  }
-  return exec;
-}
+// Under `flutter test` resolvedExecutable is flutter_tester, which never exits
+// when spawned; FLUTTER_ROOT points at the SDK.
+final String _dartExecutable = switch (Platform.environment['FLUTTER_ROOT']) {
+  final root? => '$root/bin/dart${Platform.isWindows ? '.bat' : ''}',
+  null => Platform.resolvedExecutable,
+};
 
 void main() {
   test('release branch wires a line-atomic stdout JSON writer', () async {
     final packageRoot = Directory('packages/stratalog').existsSync()
         ? 'packages/stratalog'
         : '.';
-    final result = await Process.run(_dartExecutable(), [
+    final child = await Process.start(_dartExecutable, [
       '-Ddart.vm.product=true',
-      'run',
       'test/release_branch_probe.dart',
     ], workingDirectory: packageRoot);
-    check(because: 'probe stderr: ${result.stderr}', result.exitCode).equals(0);
-    final out = result.stdout as String;
+    // A timed-out test still runs tearDowns, so a stalled child never orphans.
+    addTearDown(() => child.kill(.sigkill));
+    final (out, err) = await (
+      child.stdout.transform(utf8.decoder).join(),
+      child.stderr.transform(utf8.decoder).join(),
+    ).wait;
+    check(because: 'probe stderr: $err', await child.exitCode).equals(0);
     check(out).contains('writerType=PrintConsoleWriter');
     check(out).contains('outputIsCorePrint=false');
     check(out).contains('outputIsStdoutLineSink=true');
+    check(out).contains('releaseFormatterUsed=true');
     check(
       because: 'record must bypass print() entirely',
       out,
@@ -68,11 +61,13 @@ void main() {
     ).equals(1);
     check(jsonLines.single.length).isGreaterThan(androidPrintChunkLength);
     check(() => jsonDecode(jsonLines.single)).returnsNormally();
+    check(jsonLines.single).contains('<2000-char blob elided>');
 
     final chunkLine = lines.singleWhere((l) => l.startsWith('maxChunkLength='));
     check(
       because: 'chunking must stay off where the platform default is 924',
       int.parse(chunkLine.substring('maxChunkLength='.length)),
     ).isGreaterThan(androidPrintChunkLength);
-  });
+    // The child needs about 1 s of CPU, but up to 42 s wall on a loaded host.
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

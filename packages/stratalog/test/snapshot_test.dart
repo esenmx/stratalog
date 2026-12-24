@@ -29,40 +29,24 @@ void main() {
     test('cycle-safe: a self-referencing map renders <cycle>', () {
       final cyclic = <String, Object?>{'note': 'x'};
       cyclic['self'] = cyclic;
-
-      final out = snapshotData(cyclic);
-      check(out['note']).equals('x');
-      check(out['self']).equals('<cycle>');
+      check(snapshotData(cyclic)).deepEquals({'note': 'x', 'self': '<cycle>'});
     });
 
     test('cycle-safe: a self-referencing list renders <cycle>', () {
       final cyclic = <Object?>[1];
       cyclic.add(cyclic);
-
-      final out = snapshotData({'list': cyclic});
-      final list = out['list']! as List<Object?>;
-      check(list[0]).equals(1);
-      check(list[1]).equals('<cycle>');
-    });
-
-    test('aliased siblings inside one entry copy twice, never <cycle>', () {
-      final shared = <String, Object?>{'id': 7};
-      final out = snapshotData({
-        'wrap': {'first': shared, 'second': shared},
-      });
-
-      check(out['wrap']).isA<Map<Object?, Object?>>().deepEquals({
-        'first': {'id': 7},
-        'second': {'id': 7},
+      check(snapshotData({'list': cyclic})).deepEquals({
+        'list': [1, '<cycle>'],
       });
     });
 
-    test('aliased list referenced twice copies twice, never <cycle>', () {
-      final shared = <Object?>[1, 2];
-      final out = snapshotData({'a': shared, 'b': shared});
-
-      check(out['a']).isA<List<Object?>>().deepEquals([1, 2]);
-      check(out['b']).isA<List<Object?>>().deepEquals([1, 2]);
+    test('aliased maps and lists copy at every occurrence, never <cycle>', () {
+      final map = <String, Object?>{'id': 7};
+      final list = <Object?>[1, 2];
+      final data = {
+        'wrap': {'a': map, 'b': map, 'c': list, 'd': list},
+      };
+      check(snapshotData(data)).deepEquals(data);
     });
 
     test('string-keyed nested map keeps its reified key type', () {

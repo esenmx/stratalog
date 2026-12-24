@@ -164,11 +164,14 @@ void main() {
         await check(fail()).throws<SqliteException>(
           (it) => it.has((e) => '$e', 'toString()').contains('hunter2'),
         );
-        check(record('✗')).withholds(
-          'hunter2',
-          error:
-              'SqliteException(2067): while executing statement, UNIQUE '
-              'constraint failed: t.secret, constraint failed (code 2067)',
+        final failure = record('✗');
+        check(failure.level).equals(.warning);
+        check(failure.stackTrace).isNotNull();
+        check('${failure.message} ${failure.data}')
+            .not((it) => it.contains('hunter2'));
+        check('${failure.error}').equals(
+          'SqliteException(2067): while executing statement, UNIQUE '
+          'constraint failed: t.secret, constraint failed (code 2067)',
         );
       });
     }
@@ -204,7 +207,9 @@ void main() {
     await insertSecret();
     await check(insertSecret()).throws<SqliteException>();
 
-    check(record('✗').error)
+    final failure = record('✗');
+    check(failure.data['args']).isA<List<Object?>>().deepEquals(['hunter2']);
+    check(failure.error)
         .isA<SqliteException>()
         .has((e) => e.parametersToStatement, 'parametersToStatement')
         .isNotNull()
@@ -231,19 +236,4 @@ void main() {
     final created = messages().firstWhere((m) => m.contains('CREATE TABLE a'));
     check(created).contains('…(+');
   });
-}
-
-extension on Subject<LogRecord> {
-  void withholds(String secret, {required String error}) {
-    has((r) => r.level, 'level').equals(.warning);
-    has((r) => r.stackTrace, 'stackTrace').isNotNull();
-    for (final (name, field) in [
-      ('message', (LogRecord r) => '${r.message}'),
-      ('data', (LogRecord r) => '${r.data}'),
-      ('error', (LogRecord r) => '${r.error}'),
-    ]) {
-      has(field, name).not((it) => it.contains(secret));
-    }
-    has((r) => '${r.error}', 'error').equals(error);
-  }
 }

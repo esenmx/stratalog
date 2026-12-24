@@ -80,18 +80,14 @@ void main() {
 
     observer
       ..didInitTabRoute(feed, null)
+      ..didInitTabRoute(profile, feed)
       ..didChangeTabRoute(profile, feed);
 
     check(messages()).deepEquals([
       'initTab{FeedRoute}',
+      'initTab{FeedRoute => ProfileRoute}',
       'changeTab{FeedRoute => ProfileRoute}',
     ]);
-  });
-
-  test('tab init after a previous tab logs the transition', () {
-    observer.didInitTabRoute(_tab('ProfileRoute', index: 1), _tab('FeedRoute'));
-
-    check(messages().single).equals('initTab{FeedRoute => ProfileRoute}');
   });
 
   test('oversized route arguments are clipped by maxArgumentLength', () {

@@ -57,9 +57,7 @@ final class const RiverpodLogger({
     ProviderObserverContext context,
     Mutation<Object?> mutation,
   ) {
-    logger.trace(
-      '⚡ ${_name(context)} | mutation start: ${_describe(mutation)}',
-    );
+    logger.trace(_line(context, 'start', mutation));
   }
 
   @override
@@ -68,10 +66,7 @@ final class const RiverpodLogger({
     Mutation<Object?> mutation,
     Object? result,
   ) {
-    logger.trace(
-      '⚡ ${_name(context)} | mutation success: '
-      '${_describe(mutation)} ➔ ${_short(result)}',
-    );
+    logger.trace('${_line(context, 'success', mutation)} ➔ ${_short(result)}');
   }
 
   @override
@@ -81,11 +76,7 @@ final class const RiverpodLogger({
     Object error,
     StackTrace stackTrace,
   ) {
-    logger.failure(
-      '⚡ ${_name(context)} | mutation error: ${_describe(mutation)}',
-      error,
-      stackTrace,
-    );
+    logger.failure(_line(context, 'error', mutation), error, stackTrace);
   }
 
   @override
@@ -93,18 +84,21 @@ final class const RiverpodLogger({
     ProviderObserverContext context,
     Mutation<Object?> mutation,
   ) {
-    logger.trace(
-      '⚡ ${_name(context)} | mutation reset: ${_describe(mutation)}',
-    );
+    logger.trace(_line(context, 'reset', mutation));
   }
 
   static String _name(ProviderObserverContext context) =>
       context.provider.name ?? '${context.provider.runtimeType}';
 
-  String _describe(Mutation<Object?> mutation) {
+  static String _line(
+    ProviderObserverContext context,
+    String phase,
+    Mutation<Object?> mutation,
+  ) {
     final label = mutation.label ?? mutation.runtimeType;
     final key = mutation.key;
-    return key != null ? '$label(key: $key)' : '$label';
+    final target = key != null ? '$label(key: $key)' : '$label';
+    return '⚡ ${_name(context)} | mutation $phase: $target';
   }
 
   String _short(Object? value) => clipString('$value', maxValueLength);

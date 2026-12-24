@@ -24,13 +24,13 @@ void main() {
     for (final (i, c) in LogPalette.hashPool.indexed) 'hashPool[$i]': c,
   };
 
-  for (final MapEntry(key: bgName, value: (r, g, b)) in backgrounds.entries) {
+  for (final MapEntry(key: bgName, value: bg) in backgrounds.entries) {
     test('palette passes >= $_minRatio contrast on $bgName', () {
-      final bgLum = luminance(r, g, b);
+      final bgLum = luminance(bg);
       final failures = <String>[
         for (final MapEntry(key: name, value: color) in foregrounds.entries)
-          if (contrast(luminance(color.r, color.g, color.b), bgLum)
-              case final ratio when ratio < _minRatio)
+          if (contrast(luminance(color), bgLum) case final ratio
+              when ratio < _minRatio)
             '$name -> ${ratio.toStringAsFixed(2)}',
       ];
       check(because: failures.join('\n'), failures).isEmpty();
@@ -39,13 +39,8 @@ void main() {
 
   group('badges', () {
     const minBadgeRatio = 7.0; // WCAG AAA
-    final textLum = luminance(
-      LogPalette.badgeText.r,
-      LogPalette.badgeText.g,
-      LogPalette.badgeText.b,
-    );
-    double onBadge(ConsoleColor bg) =>
-        contrast(luminance(bg.r, bg.g, bg.b), textLum);
+    final textLum = luminance(LogPalette.badgeText);
+    double onBadge(ConsoleColor bg) => contrast(luminance(bg), textLum);
 
     test('pre-defined badges pass >= $minBadgeRatio under badgeText', () {
       final failures = [
@@ -122,30 +117,19 @@ void main() {
   });
 
   test('levelColor colors severities; low levels keep the default', () {
-    check({
-      for (final level in <ChirpLogLevel>[
-        .trace,
-        .debug,
-        .info,
-        .notice,
-        .success,
-        .warning,
-        .error,
-        .critical,
-        .wtf,
-      ])
-        level.name: LogPalette.levelColor(level),
-    }).deepEquals({
-      'trace': null,
-      'debug': null,
-      'info': null,
-      'notice': null,
-      'success': LogPalette.success,
-      'warning': LogPalette.warning,
-      'error': LogPalette.error,
-      'critical': LogPalette.critical,
-      'wtf': LogPalette.critical,
-    });
+    final want = <ChirpLogLevel, ConsoleColor?>{
+      .trace: null,
+      .debug: null,
+      .info: null,
+      .notice: null,
+      .success: LogPalette.success,
+      .warning: LogPalette.warning,
+      .error: LogPalette.error,
+      .critical: LogPalette.critical,
+      .wtf: LogPalette.critical,
+    };
+    check({for (final level in want.keys) level: LogPalette.levelColor(level)})
+        .deepEquals(want);
   });
 
   test('resolve: override beats the declared layer color, which beats '

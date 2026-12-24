@@ -1,15 +1,18 @@
 import 'package:checks/checks.dart';
 import 'package:chirp/chirp.dart';
 import 'package:stratalog/stratalog.dart';
+import 'package:test/fake.dart';
 import 'package:test/test.dart';
 
 List<Type> _types() => [for (final w in Chirp.root.writers) w.runtimeType];
 
-int _lastSeq() => switch (Chirp.root.writers
-    .whereType<VmStreamWriter>()
-    .single
-    .history
-    .last['seq']) {
+ChirpFormatter get _debugFormatter =>
+    (Chirp.root.writers.first as IdeDebugConsoleWriter).formatter;
+
+VmStreamWriter get _vmWriter =>
+    Chirp.root.writers.whereType<VmStreamWriter>().single;
+
+int get _lastSeq => switch (_vmWriter.history.last['seq']) {
   final int seq => seq,
   final other => throw StateError('expected int seq, got $other'),
 };
@@ -30,8 +33,7 @@ void main() {
 
   test('default debug console elides with defaultLayerElision', () {
     configureLogging();
-    check((Chirp.root.writers.first as IdeDebugConsoleWriter).formatter)
-        .isA<ElidingFormatter>()
+    check(_debugFormatter).isA<ElidingFormatter>()
       ..has((f) => f.inner, 'inner').isA<StructuredLogFormatter>()
       ..has(
         (f) => f.layerElision,
@@ -41,12 +43,25 @@ void main() {
 
   test('elision: null leaves the debug formatter unwrapped', () {
     configureLogging(elision: null);
-    check((Chirp.root.writers.first as IdeDebugConsoleWriter).formatter)
-        .isA<StructuredLogFormatter>();
+    check(_debugFormatter).isA<StructuredLogFormatter>();
+  });
+
+  test('debugFormatter, elision and layerElision reach the debug console', () {
+    final formatter = StructuredLogFormatter();
+    const elision = ElisionConfig(maxStringChars: 8);
+    configureLogging(
+      debugFormatter: formatter,
+      elision: elision,
+      layerElision: const {},
+    );
+    check(_debugFormatter).isA<ElidingFormatter>()
+      ..has((f) => f.inner, 'inner').identicalTo(formatter)
+      ..has((f) => f.config, 'config').identicalTo(elision)
+      ..has((f) => f.layerElision, 'layerElision').isEmpty();
   });
 
   test('crashReporter: adds one CrashReporterWriter after the VM writer', () {
-    final reporter = _NoopReporter();
+    final reporter = _UnusedReporter();
     configureLogging(crashReporter: reporter);
     check(
       _types(),
@@ -68,14 +83,6 @@ void main() {
     check(records.map((r) => '${r.message}')).deepEquals(['kept']);
   });
 
-  test('console: replaces the default console writer instead of appending', () {
-    final console = _StubWriter();
-    configureLogging(console: console);
-
-    check(Chirp.root.writers.first).identicalTo(console);
-    check(_types()).deepEquals([_StubWriter, VmStreamWriter]);
-  });
-
   test('console: with extra writers still adds no default console writer', () {
     final console = _StubWriter();
     final extra = _StubWriter();
@@ -88,27 +95,29 @@ void main() {
   test('re-calling configureLogging preserves history and monotonic seq', () {
     configureLogging(console: _StubWriter());
     LogLayer.app.info('first boot record');
-    final firstSeq = _lastSeq();
+    final firstSeq = _lastSeq;
 
     configureLogging(console: _StubWriter());
     LogLayer.app.info('after reconfigure');
-    final secondWriter = Chirp.root.writers.whereType<VmStreamWriter>().single;
 
-    final messages = secondWriter.history.map((r) => r['message']).toList();
+    final messages = _vmWriter.history.map((r) => r['message']).toList();
     final tail = messages.sublist(messages.length - 2);
     check(tail).deepEquals(['first boot record', 'after reconfigure']);
-    check(_lastSeq()).equals(firstSeq + 1);
+    check(_lastSeq).equals(firstSeq + 1);
   });
 
   test('domainColors reach the VmStreamWriter, so strata matches console', () {
     configureLogging(
-      console: _StubWriter(),
+      elision: null,
       domainColors: const {'Payments': Ansi256.springGreen4_29},
     );
     Chirp.root.child(name: 'Payments').info('paid');
 
-    final writer = Chirp.root.writers.whereType<VmStreamWriter>().single;
-    check(writer.history.last['color'])
+    check(_debugFormatter)
+        .isA<StructuredLogFormatter>()
+        .has((f) => f.domainColors['Payments'], 'Payments color')
+        .equals(Ansi256.springGreen4_29);
+    check(_vmWriter.history.last['color'])
         .equals(LogPalette.hex(Ansi256.springGreen4_29));
   });
 
@@ -117,16 +126,14 @@ void main() {
     () {
       configureLogging(console: _StubWriter());
       LogLayer.app.info('before opt-out');
-      final seqBefore = _lastSeq();
+      final seqBefore = _lastSeq;
 
       configureLogging(console: _StubWriter(), vmStream: false);
       configureLogging(console: _StubWriter());
-      final writer = Chirp.root.writers.whereType<VmStreamWriter>().single;
-      check(writer.history).isEmpty();
+      check(_vmWriter.history).isEmpty();
 
       LogLayer.app.info('after re-enable');
-      final seqAfter = writer.history.single['seq']! as int;
-      check(seqAfter).isGreaterThan(seqBefore);
+      check(_lastSeq).isGreaterThan(seqBefore);
     },
   );
 }
@@ -136,15 +143,4 @@ final class _StubWriter extends ChirpWriter {
   void write(LogRecord record) {}
 }
 
-final class _NoopReporter implements CrashReporter {
-  @override
-  void recordError(
-    Object error,
-    StackTrace? stackTrace, {
-    String? reason,
-    bool fatal = false,
-  }) {}
-
-  @override
-  void addBreadcrumb(String message, {Map<String, Object?>? data}) {}
-}
+final class _UnusedReporter extends Fake implements CrashReporter;

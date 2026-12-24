@@ -9,11 +9,11 @@ import 'dart:math' as math;
 
 import 'package:chirp/chirp.dart';
 
-const backgrounds = <String, (int, int, int)>{
-  'sol-light': (0xfd, 0xf6, 0xe3),
-  'soft-light': (0xf2, 0xf0, 0xeb),
-  'sol-dark': (0x00, 0x2b, 0x36),
-  'soft-dark': (0x1e, 0x1e, 0x1e),
+const backgrounds = <String, ConsoleColor>{
+  'sol-light': RgbColor.hex(0xfdf6e3),
+  'soft-light': RgbColor.hex(0xf2f0eb),
+  'sol-dark': RgbColor.hex(0x002b36),
+  'soft-dark': RgbColor.hex(0x1e1e1e),
 };
 
 double channel(int c) {
@@ -23,8 +23,8 @@ double channel(int c) {
       : math.pow((s + 0.055) / 1.055, 2.4).toDouble();
 }
 
-double luminance(int r, int g, int b) =>
-    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+double luminance(ConsoleColor c) =>
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
 
 double contrast(double l1, double l2) {
   final hi = math.max(l1, l2);
@@ -51,14 +51,12 @@ double hue(int r, int g, int b) {
 
 void main(List<String> args) {
   final minRatio = args.isNotEmpty ? double.parse(args[0]) : 3.0;
-  final bgLums = backgrounds.map(
-    (k, v) => MapEntry(k, luminance(v.$1, v.$2, v.$3)),
-  );
+  final bgLums = backgrounds.map((k, v) => MapEntry(k, luminance(v)));
 
   final rows = <(double, String)>[];
   for (var code = 16; code < 256; code++) {
     final c = IndexedColor(code);
-    final lum = luminance(c.r, c.g, c.b);
+    final lum = luminance(c);
     final ratios = bgLums.map((k, bl) => MapEntry(k, contrast(lum, bl)));
     final worst = ratios.values.reduce(math.min);
     if (worst < minRatio) continue;

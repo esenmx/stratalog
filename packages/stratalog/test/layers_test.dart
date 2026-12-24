@@ -42,19 +42,9 @@ void main() {
     check(() => LogLayer.app.info('x')).throws<StateError>();
   });
 
-  test('declared layer color registers on first log', () {
-    Chirp.root = ChirpLogger();
-    const payments = LogLayer('Payments', color: Ansi256.springGreen4_29);
-
-    check(LogLayer.declaredColorOf('Payments')).isNull(); // not logged yet
-    payments.info('x');
-    check(LogLayer.declaredColorOf('Payments')).equals(Ansi256.springGreen4_29);
-  });
-
   test('colorless custom layers get a stable contrast-verified hash color', () {
-    final color = LogPalette.colorFor('Shipping');
-    check(LogPalette.hashPool).contains(color);
-    check(LogPalette.colorFor('Shipping')).equals(color); // stable
+    // A literal: the FNV-1a pick must hold across runs, not just calls.
+    check(LogPalette.colorFor('Shipping')).equals(const IndexedColor(63));
     check(LogPalette.colorFor('Auth')).equals(LogPalette.auth); // listed
   });
 

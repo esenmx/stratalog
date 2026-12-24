@@ -40,10 +40,10 @@ void main() {
   });
 
   test('update is traced with both values', () {
-    final provider = NotifierProvider<_Counter, int>(_Counter.new);
+    final provider = NotifierProvider(_Counter.new, name: 'counter');
     newContainer().read(provider.notifier).increment();
 
-    check(messages().any((m) => m.contains('0 ➔ 1'))).isTrue();
+    check(messages()).contains('↻ update counter | 0 ➔ 1');
   });
 
   test('fat states are ellipsized', () {
@@ -54,7 +54,7 @@ void main() {
     check(add).contains('…(+84 chars)');
   });
 
-  test('Exception failure -> warning, Error failure -> error', () {
+  test('Exception failure -> warning, Error failure -> error', () async {
     final container = newContainer();
     for (final (thrown, level) in <(Object, ChirpLogLevel)>[
       (Exception('x'), .warning),
@@ -64,10 +64,12 @@ void main() {
         (ref) => Error.throwWithStackTrace(thrown, .current),
       );
       check(() => container.read(provider)).throws<Object>();
-      check(records.last)
-        ..has((r) => r.level, 'level').equals(level)
-        ..has((r) => r.error, 'error').identicalTo(thrown)
-        ..has((r) => r.stackTrace, 'stackTrace').isNotNull();
+      await check(Mutation<void>().run(container, (tsx) => .error(thrown)))
+          .throws<Object>();
+
+      final failures = records.where((r) => identical(r.error, thrown));
+      check(failures.map((r) => r.level)).deepEquals([level, level]);
+      check(failures.map((r) => r.stackTrace)).every((it) => it.isNotNull());
     }
   });
 
@@ -97,25 +99,6 @@ void main() {
         ..contains('mutation error: saveUser(key: 42)')
         ..not((m) => m.startsWith('⚡ 42 |')),
     );
-  });
-
-  test('mutation error: Exception -> warning, Error -> error', () async {
-    final container = newContainer();
-    final save = Mutation<void>(label: 'save');
-    for (final (thrown, level) in <(Object, ChirpLogLevel)>[
-      (Exception('x'), .warning),
-      (StateError('y'), .error),
-    ]) {
-      await check(save.run(container, (tsx) => .error(thrown)))
-          .throws<Object>();
-      final failure = records.lastWhere(
-        (r) => '${r.message}'.contains('mutation error'),
-      );
-      check(failure)
-        ..has((r) => r.level, 'level').equals(level)
-        ..has((r) => r.error, 'error').identicalTo(thrown)
-        ..has((r) => r.stackTrace, 'stackTrace').isNotNull();
-    }
   });
 
   test('failure callers are the observer hooks', () async {

@@ -16,10 +16,10 @@ final class _FakeUser({
 }) extends Fake implements User;
 
 /// Starts signed out; [emit] flips [currentUser] (a user signs in, `null`
-/// signs out), each flip emitted on [authStateChanges] and [idTokenChanges],
-/// which, as the plugin does, first deliver the current user to each new
-/// listener. [refreshToken] emits on [idTokenChanges] only, [fail] errors
-/// [authStateChanges]. Unlisted members throw (`Fake`).
+/// signs out) on [authStateChanges] and [idTokenChanges], completing once
+/// delivered. As the plugin does, both first deliver the current user to each
+/// new listener. [refreshToken] emits on [idTokenChanges] only, [fail] errors
+/// both. Unlisted members throw (`Fake`).
 final class _FakeFirebaseAuth extends Fake implements FirebaseAuth {
   final _authStateChanges = StreamController<User?>.broadcast();
   final _idTokenChanges = StreamController<User?>.broadcast();
@@ -34,15 +34,19 @@ final class _FakeFirebaseAuth extends Fake implements FirebaseAuth {
   @override
   Stream<User?> idTokenChanges() => _replayed(_idTokenChanges.stream);
 
-  void emit(User? user) {
+  Future<void> emit(User? user) {
     _currentUser = user;
     _authStateChanges.add(user);
     _idTokenChanges.add(user);
+    return .delayed(.zero);
   }
 
   void refreshToken() => _idTokenChanges.add(_currentUser);
 
-  void fail(Object error) => _authStateChanges.addError(error);
+  void fail(Object error) {
+    _authStateChanges.addError(error);
+    _idTokenChanges.addError(error);
+  }
 
   Stream<User?> _replayed(Stream<User?> changes) => .multi((listener) {
     listener.add(_currentUser);
@@ -54,10 +58,14 @@ final class _FakeFirebaseAuth extends Fake implements FirebaseAuth {
 
 void main() {
   late List<LogRecord> records;
+  late _FakeFirebaseAuth auth;
+  late FirebaseAuthLogger logger;
 
   setUp(() {
     records = [];
     Chirp.root = ChirpLogger().addWriter(DelegatedChirpWriter(records.add));
+    auth = _FakeFirebaseAuth();
+    logger = FirebaseAuthLogger(auth)..attach();
   });
 
   tearDown(() => Chirp.root = null);
@@ -78,11 +86,7 @@ void main() {
           }),
       ],
     );
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth).attach();
-
-    auth.emit(user);
-    await Future<void>.delayed(.zero);
+    await auth.emit(user);
 
     final signIn = records.firstWhere((r) => '${r.message}' == 'Signed in');
     check(signIn.level).equals(.success);
@@ -91,17 +95,12 @@ void main() {
         .isA<List<Object?>>()
         .deepEquals(['google.com', 'apple.com']);
 
-    auth.emit(null);
-    await Future<void>.delayed(.zero);
+    await auth.emit(null);
     check(messages().where((m) => m == 'Signed out')).length.equals(1);
   });
 
   test('email is never logged, masked or verbatim', () async {
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth).attach();
-
-    auth.emit(_FakeUser(uid: 'u1', email: 'jane.doe@example.com'));
-    await Future<void>.delayed(.zero);
+    await auth.emit(_FakeUser(uid: 'u1', email: 'jane.doe@example.com'));
 
     final signIn = records.firstWhere((r) => '${r.message}' == 'Signed in');
     check(signIn.data).not((it) => it.containsKey('email'));
@@ -109,18 +108,13 @@ void main() {
   });
 
   test('cold start while signed out logs nothing', () async {
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth).attach();
     await Future<void>.delayed(.zero);
 
     check(messages().where((m) => m == 'Signed out')).isEmpty();
   });
 
   test('token refresh with unchanged uid traces refresh', () async {
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth).attach();
-    auth.emit(_FakeUser(uid: 'u1'));
-    await Future<void>.delayed(.zero);
+    await auth.emit(_FakeUser(uid: 'u1'));
     records.clear();
 
     auth.refreshToken();
@@ -132,50 +126,33 @@ void main() {
   });
 
   test('re-attach does not double-log', () async {
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth)
-      ..attach()
-      ..attach();
-
-    auth.emit(_FakeUser(uid: 'u1'));
-    await Future<void>.delayed(.zero);
+    logger.attach();
+    await auth.emit(_FakeUser(uid: 'u1'));
 
     check(messages().where((m) => m == 'Signed in')).length.equals(1);
   });
 
   test('detach stops logging', () async {
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth)
-      ..attach()
-      ..detach();
-
-    auth.emit(_FakeUser(uid: 'u1'));
-    await Future<void>.delayed(.zero);
+    logger.detach();
+    await auth.emit(_FakeUser(uid: 'u1'));
 
     check(records).isEmpty();
   });
 
   test('an auth stream error logs a warning', () async {
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth).attach();
     final error = StateError('channel down');
 
     auth.fail(error);
     await Future<void>.delayed(.zero);
 
-    check(messages()).deepEquals(['Auth stream error']);
-    check(records.single.level).equals(.warning);
-    check(records.single.error).identicalTo(error);
+    check(messages()).deepEquals(['Auth stream error', 'Auth stream error']);
+    check(records.map((r) => r.level)).every((it) => it.equals(.warning));
+    check(records.map((r) => r.error)).every((it) => it.identicalTo(error));
   });
 
   test('account flags are logged only when set', () async {
-    final auth = _FakeFirebaseAuth();
-    FirebaseAuthLogger(auth).attach();
-
-    auth.emit(_FakeUser(uid: 'a1', isAnonymous: true));
-    await Future<void>.delayed(.zero);
-    auth.emit(_FakeUser(uid: 'v1', emailVerified: true));
-    await Future<void>.delayed(.zero);
+    await auth.emit(_FakeUser(uid: 'a1', isAnonymous: true));
+    await auth.emit(_FakeUser(uid: 'v1', emailVerified: true));
 
     check([
       for (final r in records)
