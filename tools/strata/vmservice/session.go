@@ -283,6 +283,11 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 	}
 
 	emitRecord := func(r record.Record) {
+		// The select below takes any ready case, even with ctx done, and emit
+		// itself may cancel mid-batch.
+		if ctx.Err() != nil {
+			return
+		}
 		r = stamp(r)
 		if keep, restarted := d.Observe(r); keep {
 			emit(Item{Rec: r, Restarted: restarted})
@@ -344,6 +349,9 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 		})
 	}
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if records == nil && len(pendingIso) == 0 {
 			return fmt.Errorf("%w: %w", ErrDisconnected, c.Err())
 		}
@@ -367,9 +375,6 @@ func Stream(ctx context.Context, c *Client, d *Dedup, emit func(Item)) error {
 				emitRecord(r)
 			}
 			release()
-		// FIXME(P3, vmservice): after cancel, this select can still take a
-		// cancelled fetch's result and emit it (rare flake in
-		// TestPausedWorkerIsolateDoesNotStallMainLive under -race).
 		case res := <-results:
 			parked = append(parked, res)
 			release()

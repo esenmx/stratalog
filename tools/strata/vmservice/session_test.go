@@ -403,6 +403,56 @@ func TestPausedWorkerIsolateDoesNotStallMainLive(t *testing.T) {
 	}
 }
 
+// lostSelect hides ctx's Done, so Stream's select always takes whatever else is ready, as a real
+// one does at random.
+type lostSelect struct{ context.Context }
+
+func (lostSelect) Done() <-chan struct{} { return nil }
+
+func TestStreamEmitsNothingAfterCancel(t *testing.T) {
+	// Each case cancels at the last item it wants; its name is what comes next.
+	for name, want := range map[string][]string{
+		"rest of a history batch": {"boot 1"},
+		"live record":             {"boot 1", "boot 2"},
+		"late history reply":      {"boot 1", "boot 2", "live 3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			booted, cancelled := make(chan vmtest.Call, 1), make(chan struct{})
+			url := lateWorkerVM(t,
+				func(c vmtest.Call) vmtest.End {
+					booted <- c
+					return c.Reply(records(wireRecordAt(1, epoch, "boot 1"), wireRecordAt(2, epoch, "boot 2")))
+				},
+				func(c vmtest.Call) vmtest.End {
+					<-cancelled
+					c.Reply(records(wireRecordAt(2, epoch, "worker 2")))
+					return vmtest.Close
+				})
+			ctx, cancel, c := dialFake(t, url, 5*time.Second)
+			context.AfterFunc(ctx, func() { close(cancelled) })
+			// Stream cannot see ctx's Done, so a cancel it misses must end some other way.
+			defer time.AfterFunc(5*time.Second, c.Close).Stop()
+
+			var got []string
+			err := Stream(lostSelect{ctx}, c, NewDedup(), func(it Item) {
+				if got = append(got, label(it)); len(got) == len(want) {
+					cancel()
+				}
+				if it.Rec.Message == "boot 2" {
+					// The initial batch is done, so these arrive live; the worker's waits for its history.
+					call := <-booted
+					event(call, "isolates/99", "worker", wireRecordAt(1, epoch, "worker 1"))
+					event(call, "isolates/1", "main", wireRecordAt(3, epoch, "live 3"))
+				}
+			})
+
+			if !slices.Equal(got, want) || !errors.Is(err, context.Canceled) {
+				t.Errorf("emitted %q then %v, want %q then context.Canceled", got, err, want)
+			}
+		})
+	}
+}
+
 func TestSnapshotFetchesIsolateHistoriesConcurrently(t *testing.T) {
 	defer func(d time.Duration) { historyTimeout = d }(historyTimeout)
 	historyTimeout = time.Minute
