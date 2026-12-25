@@ -20,6 +20,32 @@ Opinionated structured logging for Dart & Flutter, built on [chirp](https://pub.
 
 Start with the [core package README](packages/stratalog/README.md). `Network`/`Storage` records print gutter-free by default — copyable SQL and JSON — see [Copyable payloads](packages/stratalog/README.md#copyable-payloads).
 
+## Install
+
+The Dart packages are not on pub.dev. Depend on each one through git, all pinned to the commit of one release tag:
+
+```yaml
+dependencies:
+  stratalog:
+    git:
+      url: https://github.com/esenmx/stratalog.git
+      path: packages/stratalog
+      ref: <commit SHA> # v1.0.0
+  stratalog_dio:
+    git:
+      url: https://github.com/esenmx/stratalog.git
+      path: packages/stratalog_dio
+      ref: <commit SHA> # v1.0.0
+```
+
+Print the full commit SHA of a tag:
+
+```sh
+git ls-remote https://github.com/esenmx/stratalog.git refs/tags/v1.0.0
+```
+
+`ref: v1.0.0` fails to resolve when an app lists both `stratalog` and an integration: pub turns the integration's `path: ../stratalog` into a git dependency on the full SHA, and a tag, branch or short SHA counts as a different source even for the same commit.
+
 ## strata
 
 `strata` is a terminal viewer and CLI inspector for `stratalog` records. In debug and profile builds, `configureLogging()` posts every record as JSON on the `stratalog` VM service stream (across all isolates, with payloads unelided) and buffers the last 1000 per isolate for late-attaching viewers. Release builds never post.
@@ -77,3 +103,17 @@ dart run melos test
 ```
 
 Try the strata TUI without an app: `make -C tools/strata demo` opens a capture covering every case (layer badges, levels, nested data, errors with stacks, rows taller than the screen, paging).
+
+### Release tags
+
+One tag, `vX.Y.Z`, covers every Dart package; the `version:` in each pubspec does not follow it.
+
+```sh
+git tag v1.1.0 <commit> && git push origin v1.1.0   # lightweight, so ls-remote prints the commit itself
+```
+
+- Tag a commit before any app pins it. GitHub can delete a commit that no branch or tag reaches, and then `pub get` fails for anyone without it cached.
+- Never move or delete a tag.
+- Never rewrite history behind a tag.
+
+`tools/strata` is its own Go module, so these tags do not version it: `go install …/tools/strata@latest` follows `main`.
